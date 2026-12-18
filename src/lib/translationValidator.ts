@@ -13,6 +13,8 @@
  * - Bounded recovery without recursive model loops
  */
 
+import { validateNormalizedBox } from './coordinateTransforms';
+
 export interface ValidationResult<T> {
   isValid: boolean;
   data: T | null;
@@ -250,27 +252,26 @@ export function validateSystem3ScanOutput(rawText: string): ValidationResult<{
 
   // Validate panels
   const rawPanels = Array.isArray(parsed.panels) ? parsed.panels : [];
-  const validatedPanels = rawPanels.map((p: any, idx: number) => {
-    const rawBox = Array.isArray(p.box_2d) && p.box_2d.length === 4 ? p.box_2d : [0, 0, 1000, 1000];
-    const safeBox: [number, number, number, number] = [
-      Math.max(0, Math.min(1000, Number(rawBox[0]) || 0)),
-      Math.max(0, Math.min(1000, Number(rawBox[1]) || 0)),
-      Math.max(0, Math.min(1000, Number(rawBox[2]) || 1000)),
-      Math.max(0, Math.min(1000, Number(rawBox[3]) || 1000)),
-    ];
-    return {
+  const validatedPanels = rawPanels.flatMap((p: any, idx: number) => {
+    const box_2d = validateNormalizedBox(p?.box_2d);
+    if (!box_2d) {
+      warnings.push(`Ignored panel ${idx + 1} with invalid or collapsed geometry.`);
+      return [];
+    }
+    return [{
       panelId: typeof p.panelId === 'string' ? p.panelId : `panel-${idx + 1}`,
-      box_2d: safeBox,
-    };
+      box_2d,
+    }];
   });
 
   // Validate regions
   const seenRegionIds = new Set<string>();
-  const validatedRegions = rawRegionList.map((r: any, idx: number) => {
-    const rawBox = Array.isArray(r.box_2d) && r.box_2d.length === 4 ? r.box_2d : [200, 200, 400, 400];
-    let [ymin, xmin, ymax, xmax] = rawBox.map((v: any) => Math.max(0, Math.min(1000, Math.round(Number(v) || 0))));
-    if (ymin >= ymax) ymax = Math.min(1000, ymin + 40);
-    if (xmin >= xmax) xmax = Math.min(1000, xmin + 40);
+  const validatedRegions = rawRegionList.flatMap((r: any, idx: number) => {
+    const box_2d = validateNormalizedBox(r?.box_2d);
+    if (!box_2d) {
+      warnings.push(`Ignored region ${idx + 1} with invalid or collapsed geometry.`);
+      return [];
+    }
 
     const rawOCR = String(r.rawOCR ?? r.sourceText ?? '').trim();
     const primaryClassCandidate = String(r.primaryClass ?? r.type ?? 'dialogue').toLowerCase();
@@ -289,7 +290,7 @@ export function validateSystem3ScanOutput(rawText: string): ValidationResult<{
         seenRegionIds.add(idStr);
         return idStr;
       })(),
-      box_2d: [ymin, xmin, ymax, xmax] as [number, number, number, number],
+      box_2d,
       rawOCR,
       ocrAlternatives: Array.isArray(r.ocrAlternatives) ? r.ocrAlternatives.map(String) : [],
       primaryClass,
@@ -300,6 +301,10 @@ export function validateSystem3ScanOutput(rawText: string): ValidationResult<{
       isClipped: Boolean(r.isClipped),
     };
   });
+
+  if (rawRegionList.length > 0 && validatedRegions.length === 0) {
+    warnings.push('No scan regions contained valid normalized geometry.');
+  }
 
   return {
     isValid: errors.length === 0,

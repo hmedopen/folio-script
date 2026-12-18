@@ -484,7 +484,7 @@ test('P0.1: ocrWorker createWorkerRuntime strictly serializes concurrent message
 
   const runtime = createWorkerRuntime((msg) => {
     responses.push(msg);
-    if ('jobId' in msg) execOrder.push(`${msg.type}:${msg.jobId}`);
+    if ('jobId' in msg && msg.type !== 'job_progress') execOrder.push(`${msg.type}:${msg.jobId}`);
   }, deps);
 
   const reqBase = {
@@ -512,4 +512,30 @@ test('P0.1: ocrWorker createWorkerRuntime strictly serializes concurrent message
   assert.equal(maxConcurrentRuns, 1, 'Worker runtime must serialize pipeline execution');
   assert.equal(runtime.getActiveJobId(), null);
   assert.deepEqual(execOrder, ['job_result:j1', 'job_cancelled:j2', 'job_result:j3']);
+});
+
+test('worker progress renews inactivity watchdog during legitimate long page work', async () => {
+  const engine = new LocalOcrEngineService({
+    modelProvider: makeFakeProvider(),
+    workerInactivityTimeoutMs: 45,
+    createWorker: () =>
+      new ControlledMockWorker((msg, worker) => {
+        if (msg.type !== 'run_page_ocr') return;
+        worker.emitMessage({ type: 'worker_ready' });
+        setTimeout(() => worker.emitMessage({ type: 'job_progress', jobId: msg.jobId, stage: 'loading_ocr' }), 25);
+        setTimeout(() => worker.emitMessage({ type: 'job_progress', jobId: msg.jobId, stage: 'recognizing:1/1' }), 60);
+        setTimeout(() => worker.emitMessage({
+          type: 'job_result',
+          jobId: msg.jobId,
+          result: makeFakeResult(msg.jobId, msg.pageId),
+        }), 85);
+      }),
+  });
+
+  const result = await engine.runPageOcr({
+    image: { bytes: new Uint8Array([1]), mimeType: 'image/png' },
+    pageId: 'slow-but-progressing-page',
+    languageHint: 'en',
+  });
+  assert.equal(result.pageId, 'slow-but-progressing-page');
 });

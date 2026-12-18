@@ -3,7 +3,6 @@ import type { BubbleItem } from '../../types/workbench';
 import { extractFilesFromDataTransfer, ingestImageFiles } from '../../services/fileIngestion';
 import { FileImage, Activity } from 'lucide-react';
 import {
-  validateCanonicalBox,
   hitTestWorkspace,
   type CanonicalTransformParams,
 } from '../../lib/workspace/geometryService';
@@ -16,6 +15,8 @@ import { TyperSymbolBadge } from '../../features/manual-selection/components/Typ
 import {
   finalizeLassoPolygon,
   finalizeTwoPointBox,
+  createCenteredClickBox,
+  getMinNormalizedSpan,
   isPointInBox,
   isPointInEllipse,
   isPointInPolygon,
@@ -71,15 +72,15 @@ const CORNER_HANDLE_IDS = new Set<ResizeHandle>(['nw', 'ne', 'se', 'sw']);
 function setSvgRectBounds(el: SVGRectElement, box: NormalizedBox2D): void {
   el.setAttribute('x', String(box[1]));
   el.setAttribute('y', String(box[0]));
-  el.setAttribute('width', String(Math.max(0.5, box[3] - box[1])));
-  el.setAttribute('height', String(Math.max(0.5, box[2] - box[0])));
+  el.setAttribute('width', String(Math.max(0, box[3] - box[1])));
+  el.setAttribute('height', String(Math.max(0, box[2] - box[0])));
 }
 
 function setSvgEllipseBounds(el: SVGEllipseElement, box: NormalizedBox2D): void {
   el.setAttribute('cx', String((box[1] + box[3]) / 2));
   el.setAttribute('cy', String((box[0] + box[2]) / 2));
-  el.setAttribute('rx', String(Math.max(0.25, (box[3] - box[1]) / 2)));
-  el.setAttribute('ry', String(Math.max(0.25, (box[2] - box[0]) / 2)));
+  el.setAttribute('rx', String(Math.max(0, (box[3] - box[1]) / 2)));
+  el.setAttribute('ry', String(Math.max(0, (box[2] - box[0]) / 2)));
 }
 
 function isParametricBubbleItem(bubble: Pick<BubbleItem, 'manualSelectionShape' | 'manualPolygon'>): boolean {
@@ -385,6 +386,8 @@ export const CanvasPane: React.FC<CanvasPaneProps> = ({
   const [drawingCurrent, setDrawingCurrent] = useState<{ x: number; y: number } | null>(null);
   const drawingStartRef = useRef<{ x: number; y: number } | null>(null);
   const drawingCurrentRef = useRef<{ x: number; y: number } | null>(null);
+  const drawingStartClientRef = useRef<[number, number] | null>(null);
+  const drawingCurrentClientRef = useRef<[number, number] | null>(null);
 
   // Active page generation token (Section 4.7)
   const [generationToken, setGenerationToken] = useState(() =>
@@ -622,7 +625,7 @@ export const CanvasPane: React.FC<CanvasPaneProps> = ({
   const getCanonicalSourceCoords = (e: { clientX: number; clientY: number }): { x: number; y: number } | null => {
     const pt = getCanonicalFloatCoords(e);
     if (!pt) return null;
-    return { x: Math.round(pt[0]), y: Math.round(pt[1]) };
+    return { x: pt[0], y: pt[1] };
   };
 
   const clearManualPreview = useCallback(() => {
@@ -722,8 +725,8 @@ export const CanvasPane: React.FC<CanvasPaneProps> = ({
         } else if (b.ocrPolygon && b.ocrPolygon.length >= 3) {
           if (isPointInPolygon(nx, ny, b.ocrPolygon)) return b;
         } else if (b.manualSelectionShape === 'bubble') {
-          if (isPointInEllipse(nx, ny, b.box_2d, 0.5)) return b;
-        } else if (isPointInBox(nx, ny, b.box_2d, 0.5)) {
+          if (isPointInEllipse(nx, ny, b.box_2d)) return b;
+        } else if (isPointInBox(nx, ny, b.box_2d)) {
           return b;
         }
       }
@@ -745,11 +748,17 @@ export const CanvasPane: React.FC<CanvasPaneProps> = ({
 
       if (g.kind === 'draw_box') {
         if (!g.didDrag) {
+          let hit: BubbleItem | null = null;
           if (e) {
             const coords = getCanonicalFloatCoords(e);
-            const hit = coords ? hitTestAnyBubbleAt(coords[0], coords[1]) : null;
-            onSelectBubble(hit ? hit.id : null);
+            hit = coords ? hitTestAnyBubbleAt(coords[0], coords[1]) : null;
           }
+          if (hit) {
+            onSelectBubble(hit.id);
+            return;
+          }
+          const clickBox = createCenteredClickBox(g.startNorm, natW, natH, 8);
+          if (clickBox) onCreateManualSelection?.({ shape: g.shape, box_2d: clickBox });
           return;
         }
         const box = finalizeTwoPointBox(g.startNorm, g.currentNorm, natW, natH);
@@ -850,7 +859,19 @@ export const CanvasPane: React.FC<CanvasPaneProps> = ({
         g.currentPolygon = translated.polygon;
       } else if (g.kind === 'resize') {
         g.didDrag = true;
-        const nextBox = resizeBoxFromHandle(g.initialBox, g.handle, coords[0], coords[1], 0.8, 0.5);
+        const { minSpanX, minSpanY } = getMinNormalizedSpan(
+          imgNaturalRef.current.width || 1000,
+          imgNaturalRef.current.height || 1000,
+          6
+        );
+        const nextBox = resizeBoxFromHandle(
+          g.initialBox,
+          g.handle,
+          coords[0],
+          coords[1],
+          minSpanX,
+          minSpanY
+        );
         g.currentBox = nextBox;
         g.currentPolygon = g.initialPolygon
           ? scalePolygonFromBox(g.initialPolygon, g.initialBox, nextBox)
@@ -920,29 +941,38 @@ export const CanvasPane: React.FC<CanvasPaneProps> = ({
     [attachManualWindowListeners]
   );
 
-  const commitDrawnBox = useCallback(() => {
+  const commitDrawnBox = useCallback((event?: { clientX: number; clientY: number }) => {
     const start = drawingStartRef.current;
     const current = drawingCurrentRef.current;
     if (!start || !current) {
       drawingStartRef.current = null;
       drawingCurrentRef.current = null;
+      drawingStartClientRef.current = null;
+      drawingCurrentClientRef.current = null;
       setDrawingStart(null);
       setDrawingCurrent(null);
       return;
     }
 
-    const rawBox: [number, number, number, number] = [
-      Math.min(start.y, current.y),
-      Math.min(start.x, current.x),
-      Math.max(start.y, current.y),
-      Math.max(start.x, current.x),
-    ];
+    const natW = imgNaturalRef.current.width || 1000;
+    const natH = imgNaturalRef.current.height || 1000;
+    const eventCoords = event ? getCanonicalFloatCoords(event) : null;
+    const end = eventCoords ? { x: eventCoords[0], y: eventCoords[1] } : current;
+    const startClient = drawingStartClientRef.current;
+    const currentClient = event
+      ? [event.clientX, event.clientY] as [number, number]
+      : drawingCurrentClientRef.current;
+    const isClick = Boolean(
+      startClient && currentClient &&
+      Math.hypot(currentClient[0] - startClient[0], currentClient[1] - startClient[1]) < 4
+    );
+    const box = isClick
+      ? createCenteredClickBox([start.x, start.y], natW, natH, 8)
+      : finalizeTwoPointBox([start.x, start.y], [end.x, end.y], natW, natH, 6);
 
-    // Canonical Geometry Validation (Section 4.6)
-    const validated = validateCanonicalBox(rawBox, 1000, 15);
-    if (validated.valid) {
-      onAddManualBubbleWithCoords?.(validated.box);
-    } else {
+    if (box) {
+      onAddManualBubbleWithCoords?.(box);
+    } else if (!isClick) {
       emitDiagnosticBoundary({
         subsystem: 'rendering-ui',
         component: 'CanvasPane',
@@ -950,38 +980,44 @@ export const CanvasPane: React.FC<CanvasPaneProps> = ({
         eventType: 'decision',
         severity: 'warning',
         status: 'degraded',
-        payload: { rawBox, errors: validated.errors },
-        explanation: `Drawn manual bounding box required geometry clamping (${validated.errors.join('; ')}).`,
+        payload: { start, end, minimumPixelSpan: 6, sourceWidth: natW, sourceHeight: natH },
+        explanation: 'Manual box drag was smaller than the 6 px minimum on the source image.',
       });
     }
 
     drawingStartRef.current = null;
     drawingCurrentRef.current = null;
+    drawingStartClientRef.current = null;
+    drawingCurrentClientRef.current = null;
     setDrawingStart(null);
     setDrawingCurrent(null);
-  }, [onAddManualBubbleWithCoords]);
+  }, [getCanonicalFloatCoords, onAddManualBubbleWithCoords]);
 
   // Window mousemove & mouseup for legacy Add-Bubble drawing across canvas boundaries
   useEffect(() => {
     if (!drawingStart || !isDrawBoxActive || isManualSelectionActive) return;
 
     const handleWindowMouseMove = (e: MouseEvent) => {
-      const coords = getCanonicalSourceCoords(e);
+      const coords = getCanonicalFloatCoords(e);
       if (coords) {
-        drawingCurrentRef.current = coords;
-        setDrawingCurrent(coords);
+        const point = { x: coords[0], y: coords[1] };
+        drawingCurrentRef.current = point;
+        drawingCurrentClientRef.current = [e.clientX, e.clientY];
+        setDrawingCurrent(point);
       }
     };
 
     const handleWindowMouseUp = (e: MouseEvent) => {
       if (e.button !== 0) return;
-      commitDrawnBox();
+      commitDrawnBox(e);
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         drawingStartRef.current = null;
         drawingCurrentRef.current = null;
+        drawingStartClientRef.current = null;
+        drawingCurrentClientRef.current = null;
         setDrawingStart(null);
         setDrawingCurrent(null);
       }
@@ -995,7 +1031,7 @@ export const CanvasPane: React.FC<CanvasPaneProps> = ({
       window.removeEventListener('mouseup', handleWindowMouseUp);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [drawingStart, isDrawBoxActive, isManualSelectionActive, commitDrawnBox]);
+  }, [drawingStart, isDrawBoxActive, isManualSelectionActive, commitDrawnBox, getCanonicalFloatCoords]);
 
   const handleSvgMouseDown = (e: React.MouseEvent<SVGSVGElement>) => {
     if (e.button === 1) {
@@ -1061,36 +1097,37 @@ export const CanvasPane: React.FC<CanvasPaneProps> = ({
 
     // If legacy Add Bubble drawing box is active, initiate box creation
     if (isDrawBoxActive) {
-      const coords = getCanonicalSourceCoords(e);
+      const coords = getCanonicalFloatCoords(e);
       if (coords) {
-        drawingStartRef.current = coords;
-        drawingCurrentRef.current = coords;
-        setDrawingStart(coords);
-        setDrawingCurrent(coords);
+        const point = { x: coords[0], y: coords[1] };
+        drawingStartRef.current = point;
+        drawingCurrentRef.current = point;
+        drawingStartClientRef.current = [e.clientX, e.clientY];
+        drawingCurrentClientRef.current = [e.clientX, e.clientY];
+        setDrawingStart(point);
+        setDrawingCurrent(point);
       }
       return;
     }
 
     // Hit-test on bubbles with deterministic innermost overlap resolution
-    if (svgRef.current) {
-      const rect = svgRef.current.getBoundingClientRect();
-      const coords = getCanonicalSourceCoords(e);
-      if (coords) {
-        const hit = hitTestWorkspace(
-          { x: coords.x, y: coords.y },
-          visibleBubbles,
-          {
-            sourceDimensions: { width: 1000, height: 1000 },
-            viewportDimensions: { width: rect.width, height: rect.height },
-            zoom: 100,
-            pan: { x: 0, y: 0 },
-          },
-          { selectedBubbleId }
-        );
+    const coords = getCanonicalSourceCoords(e);
+    if (coords) {
+      const hit = hitTestWorkspace(
+        { x: coords.x, y: coords.y },
+        visibleBubbles,
+        {
+          // Boxes and pointer are both in canonical normalized coordinates here.
+          sourceDimensions: { width: 1000, height: 1000 },
+          viewportDimensions: { width: 1000, height: 1000 },
+          zoom: 100,
+          pan: { x: 0, y: 0 },
+        },
+        { selectedBubbleId, handleTolerancePx: 0 }
+      );
 
-        if (hit.hitBubble) {
-          onSelectBubble(hit.hitBubble.id);
-        }
+      if (hit.hitBubble) {
+        onSelectBubble(hit.hitBubble.id);
       }
     }
   };
@@ -1108,12 +1145,14 @@ export const CanvasPane: React.FC<CanvasPaneProps> = ({
 
     if (isManualSelectionActive || !isDrawBoxActive || !drawingStartRef.current) return;
     if (coords) {
-      drawingCurrentRef.current = coords;
-      setDrawingCurrent(coords);
+      const point = { x: coords.x, y: coords.y };
+      drawingCurrentRef.current = point;
+      drawingCurrentClientRef.current = [e.clientX, e.clientY];
+      setDrawingCurrent(point);
     }
   };
 
-  const handleSvgMouseUp = () => {
+  const handleSvgMouseUp = (e: React.MouseEvent<SVGSVGElement>) => {
     if (isManualSelectionActive) return;
     if (!isDrawBoxActive || !drawingStartRef.current) {
       drawingStartRef.current = null;
@@ -1123,7 +1162,7 @@ export const CanvasPane: React.FC<CanvasPaneProps> = ({
       return;
     }
 
-    commitDrawnBox();
+    commitDrawnBox(e);
   };
 
   // Drag and drop ingestion onto Canvas
@@ -1384,8 +1423,8 @@ export const CanvasPane: React.FC<CanvasPaneProps> = ({
                   const ymax = region.box_2d[2];
                   const xmax = region.box_2d[3];
 
-                  const width = Math.max(xmax - xmin, 0.5);
-                  const height = Math.max(ymax - ymin, 0.5);
+                  const width = Math.max(0, xmax - xmin);
+                  const height = Math.max(0, ymax - ymin);
                   const isSelected = region.isSelected;
                   const isFlagged = region.isFlagged;
                   const activePolygon = (primary.manualPolygon && primary.manualPolygon.length >= 3)
@@ -1442,8 +1481,8 @@ export const CanvasPane: React.FC<CanvasPaneProps> = ({
                         <ellipse
                           cx={(xmin + xmax) / 2}
                           cy={(ymin + ymax) / 2}
-                          rx={Math.max((xmax - xmin) / 2, 0.25)}
-                          ry={Math.max((ymax - ymin) / 2, 0.25)}
+                          rx={Math.max(0, (xmax - xmin) / 2)}
+                          ry={Math.max(0, (ymax - ymin) / 2)}
                           stroke={strokeColor}
                           strokeWidth={strokeWidth}
                           strokeOpacity={strokeOpacity}

@@ -4,8 +4,6 @@ import {
   executeLocalPageOcrPipeline,
   type PipelineRuntimeState,
 } from '../../lib/localOcr/ocrWorker.ts';
-import { planAdaptivePageTiles } from '../../lib/localOcr/tilePlanner.ts';
-import { computeExactCoverage } from '../../lib/localOcr/exactCoverageVerifier.ts';
 import type { ModelAssetPayload } from '../../types/localOcr.ts';
 
 function fakeAssets(modelId: string, files: Record<string, Uint8Array>): ModelAssetPayload {
@@ -13,7 +11,6 @@ function fakeAssets(modelId: string, files: Record<string, Uint8Array>): ModelAs
     modelId,
     revisionLabel: '1.0.0',
     files,
-    byteLengths: Object.fromEntries(Object.entries(files).map(([k, v]) => [k, v.byteLength])),
   };
 }
 
@@ -24,8 +21,6 @@ test('WorkerMemoryFailure: releases decoded buffer and enforces exact partial fa
     ocrKey: null,
     ocrAdapter: null,
   };
-
-  let bufferAllocated = true;
 
   const result = await executeLocalPageOcrPipeline(
     {
@@ -46,7 +41,6 @@ test('WorkerMemoryFailure: releases decoded buffer and enforces exact partial fa
     () => false,
     {
       decodeImage: async () => {
-        bufferAllocated = true;
         return {
           width: 640,
           height: 2400, // Tall page (~6 tiles)

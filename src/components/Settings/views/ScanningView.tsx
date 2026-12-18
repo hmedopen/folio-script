@@ -23,11 +23,10 @@ export const ScanningView: React.FC<ScanningViewProps> = ({ getVal, setVal }) =>
           description="Select between ultra-fast direct cloud scanning or precision hybrid typesetting."
           layout="vertical"
         >
-          <div className="grid grid-cols-3 gap-2 mt-1">
+          <div className="grid grid-cols-2 gap-2 mt-1">
             {[
               { id: 'fast', name: 'Fast Mode', subtitle: 'Direct Cloud' },
               { id: 'precision', name: 'Precision Mode', subtitle: 'German Hybrid' },
-              { id: 'coming_soon', name: 'Coming Soon...', subtitle: '100% Accuracy Engine', disabled: true },
             ].map((p) => {
               const currentVal = getVal<string>('scanning.profile') || 'fast';
               const active = currentVal === p.id || (p.id === 'precision' && (currentVal === 'balanced' || currentVal === 'high_accuracy'));
@@ -35,23 +34,15 @@ export const ScanningView: React.FC<ScanningViewProps> = ({ getVal, setVal }) =>
                 <button
                   key={p.id}
                   type="button"
-                  disabled={p.disabled}
-                  onClick={() => !p.disabled && setVal('scanning.profile', p.id)}
+                  onClick={() => setVal('scanning.profile', p.id)}
                   className={`py-3 px-2 rounded-xl border text-center transition-all ${
-                    p.disabled
-                      ? 'opacity-40 cursor-not-allowed bg-black/40 border-white/[0.04] text-zinc-500'
-                      : active
+                    active
                       ? 'bg-white border-white text-zinc-950 font-semibold shadow-sm cursor-pointer'
                       : 'bg-[#0e0f14] border-white/[0.08] text-zinc-300 hover:text-white hover:bg-white/[0.04] cursor-pointer'
                   }`}
                 >
                   <div className="text-xs font-medium tracking-tight flex items-center justify-center gap-1.5">
                     {p.name}
-                    {p.disabled && (
-                      <span className="text-[9px] px-1 py-0.2 bg-amber-500/20 text-amber-400 rounded font-mono font-normal">
-                        SOON
-                      </span>
-                    )}
                   </div>
                   <div className={`text-[10px] mt-0.5 ${active ? 'text-zinc-600' : 'text-zinc-500'}`}>
                     {p.subtitle}

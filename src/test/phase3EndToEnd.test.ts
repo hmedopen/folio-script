@@ -13,21 +13,15 @@ import { PHASE3_VALIDATION_CORPUS } from './phase3CorpusData.ts';
 import {
   orderOcrLines,
   joinLinesByScript,
-  groupLinesToTextRegions,
 } from '../lib/localOcr/lineGrouping.ts';
 import {
   inferHierarchicalReadingOrder,
   validateGeminiReadingOrder,
   applyReadingOrder,
-  resolveReadingConvention,
 } from '../lib/readingOrder.ts';
 import { defaultTyperForClass, scanResultToBubbleItems } from '../lib/scanAdapter';
 import { mergeScanWithExistingState } from '../lib/rescanMerge';
-import {
-  DEFAULT_TYPER_SETTINGS,
-  loadTyperSettings,
-  resolveCanonicalTyper,
-} from '../types/typers';
+import { DEFAULT_TYPER_SETTINGS } from '../types/typers';
 import type { BubbleItem } from '../types/workbench';
 import type { PageScanResult, TextRegion } from '../types/scanning';
 import {
@@ -41,9 +35,9 @@ import {
   finalizeBubblePolygon,
   finalizeLassoPolygon,
   isPointInEllipse,
-  deriveBoundingBoxFromPolygon,
 } from '../features/manual-selection/selection/geometry.ts';
 import { disposeOrtTensors } from '../lib/localOcr/ortTensorUtils.ts';
+import { createTransformRecord } from '../lib/coordinateTransforms.ts';
 
 function createMockTextRegion(
   id: string,
@@ -90,19 +84,44 @@ function createMockTextRegion(
     lineSegments: [
       {
         lineId: `${id}-line-1`,
+        geometry: {
+          coordinateSpace: 'normalized_1000',
+          box_2d: box,
+          polygon: polygon || [
+            [box[0], box[1]],
+            [box[0], box[3]],
+            [box[2], box[3]],
+            [box[2], box[1]],
+          ],
+        },
         text,
-        normalizedBox: box,
-        pixelBox: [box[0] * 1.5, box[1] * 1.5, box[2] * 1.5, box[3] * 1.5],
-        polygon: polygon || [
-          [box[0], box[1]],
-          [box[0], box[3]],
-          [box[2], box[3]],
-          [box[2], box[1]],
-        ],
-        rawConfidence: 0.95,
+        recognitionConfidence: 0.95,
+        detectionConfidence: 0.95,
         isVertical,
       },
     ],
+  };
+}
+
+function createMockPageScanResult(pageId: string, regions: TextRegion[]): PageScanResult {
+  return {
+    scanId: `scan-${pageId}`,
+    pageId,
+    sourceImageId: pageId,
+    sourceDimensions: { width: 1000, height: 1500 },
+    readingConvention: 'manga_rtl',
+    status: 'complete',
+    panels: [],
+    bubbleRegions: [],
+    regions,
+    issues: [],
+    transformLedger: createTransformRecord({ sourceImageId: pageId, sourceWidth: 1000, sourceHeight: 1500 }),
+    visualContext: '',
+    detectedGlossaryTerms: [],
+    detectedCharacters: [],
+    detectedRelationships: [],
+    createdAt: Date.now(),
+    version: 1,
   };
 }
 
@@ -141,18 +160,20 @@ test('Phase 3 Local OCR: Japanese vertical columns order Right-to-Left, lines To
     lineId: 'l2',
     candidateId: 'cand1',
     text: multiColBubble.lines[1].text,
-    score: 0.95,
+    rawRecognitionScore: 0.95,
     pixelBox: multiColBubble.lines[1].pixelBox,
     pixelPolygon: multiColBubble.lines[1].polygon,
+    normalizedBox: [100, 100, 200, 200] as [number, number, number, number],
     isVertical: true,
   };
   const rightCol = {
     lineId: 'l1',
     candidateId: 'cand1',
     text: multiColBubble.lines[0].text,
-    score: 0.95,
+    rawRecognitionScore: 0.95,
     pixelBox: multiColBubble.lines[0].pixelBox,
     pixelPolygon: multiColBubble.lines[0].polygon,
+    normalizedBox: [100, 100, 200, 200] as [number, number, number, number],
     isVertical: true,
   };
 
@@ -273,21 +294,22 @@ test('Phase 3 Immutability: Gemini interpretation cannot modify local OCR coordi
 
   // Adapt to workspace bubble item with interpretation
   const scanResult: PageScanResult = {
-    pageId: 'p1',
-    regions: [
+    ...createMockPageScanResult('p1', [
       {
         ...originalRegion,
         interpretation: {
-          readingOrder: 1,
+          regionId: originalRegion.regionId,
+          orderIndex: 1,
+          primaryClass: 'dialogue',
           typerId: 'speech_bubbles',
           typerPrefix: '"":',
-          classification: 'dialogue',
-          confidence: 0.98,
+          classificationConfidence: 0.98,
+          orderingConfidence: 0.98,
+          flags: [],
         },
       },
-    ],
-    readingConvention: 'manga_rtl',
-    interpretationStatus: 'gemini_visual',
+    ]),
+    interpretationStatus: 'complete',
   };
 
   const bubbleItems = scanResultToBubbleItems(scanResult, DEFAULT_TYPER_SETTINGS);
@@ -309,7 +331,7 @@ test('Phase 3 Immutability: Gemini interpretation cannot modify local OCR coordi
 test('Phase 3 Translation: instruction compiler injects scene mood, rolling dialogue, and typer prefixes', () => {
   const compiled = compileInstructions({
     task: 'batch_translation',
-    eloquenceLevel: 'rich',
+    eloquenceLevel: 2,
     translationFidelity: 'localized',
     isHumanizerEnabled: true,
     humanizerIntensity: 'balanced',
@@ -331,6 +353,8 @@ test('Phase 3 Rescan Merge: preserves user-edited text, manual typers, and updat
       sourceText: 'User customized text',
       originalSourceText: 'Raw ocr 1',
       translatedText: 'ترجمة مخصصة للمستخدم',
+      rawTranslatedText: 'ترجمة مخصصة للمستخدم',
+      reviewFlags: [],
       type: 'custom_shout',
       typerPrefix: '{!}:',
       isManuallyEdited: true,
@@ -344,6 +368,8 @@ test('Phase 3 Rescan Merge: preserves user-edited text, manual typers, and updat
       sourceText: 'Unedited text',
       originalSourceText: 'Unedited text',
       translatedText: 'ترجمة سابقة',
+      rawTranslatedText: 'ترجمة سابقة',
+      reviewFlags: [],
       type: 'none',
       typerPrefix: '',
       isManuallyEdited: false,
@@ -359,21 +385,20 @@ test('Phase 3 Rescan Merge: preserves user-edited text, manual typers, and updat
     {
       ...createMockTextRegion('bubble-unedited', [300, 300, 400, 400], 'Unedited text rescanned'),
       interpretation: {
-        readingOrder: 1,
+        regionId: 'bubble-unedited',
+        orderIndex: 1,
+        primaryClass: 'thought',
         typerId: 'thoughts',
         typerPrefix: '():',
-        classification: 'thought',
-        confidence: 0.95,
+        classificationConfidence: 0.95,
+        orderingConfidence: 0.95,
+        flags: [],
       },
       order: { sequenceIndex: 1, confidence: 0.95, rationale: 'Gemini visual sequence' },
     },
   ];
 
-  const newScan: PageScanResult = {
-    pageId: 'p1',
-    regions: candidateRegions,
-    readingConvention: 'manga_rtl',
-  };
+  const newScan = createMockPageScanResult('p1', candidateRegions);
 
   const mergeResult = mergeScanWithExistingState({
     newScan,
@@ -444,22 +469,29 @@ test('Phase 3 Scan All: continues across multi-page chapter when one page fails'
             index: 1,
             box_2d: [100, 100, 200, 200],
             sourceText: `Text on ${opts.pageId}`,
+            originalSourceText: `Text on ${opts.pageId}`,
             translatedText: `ترجمة ${opts.pageId}`,
+            rawTranslatedText: `ترجمة ${opts.pageId}`,
+            reviewFlags: [],
             type: 'speech_bubbles',
             typerPrefix: '"":',
             updatedAt: Date.now(),
           },
         ],
-        rawTextExtract: '',
-        visualContext: '',
-        success: true,
+        pageContext: '',
+        detectedGlossaryTerms: [],
       };
     },
     savePageBubbles: async (pageId, bubbles) => {
       savedBubbles[pageId] = bubbles;
     },
     getPageBubbles: async (pageId) => savedBubbles[pageId] || [],
-    getRollingContextForPage: async () => undefined,
+    getRollingContextForPage: async () => ({
+      summary: '',
+      activeCharactersPrompt: '',
+      terminologyPrompt: '',
+      relationshipPrompt: '',
+    }),
   });
 
   const progressEvents: any[] = [];
@@ -471,7 +503,8 @@ test('Phase 3 Scan All: continues across multi-page chapter when one page fails'
       pageIndex: p.pageIndex,
       options: {
         apiKey: 'test-key',
-        eloquenceLevel: 'rich',
+        selectedModel: 'gemini-3.8-flash',
+        eloquenceLevel: 2,
         includeSFX: true,
       },
     }))
@@ -505,7 +538,7 @@ test('Phase 3 Performance: ONNX tensor disposal handles aliased tensors with zer
   };
 
   // Multiple records referencing the exact same underlying tensor (aliasing)
-  disposeOrtTensors([mockTensor, mockTensor, null, undefined, mockTensor]);
+  disposeOrtTensors({ first: mockTensor, second: mockTensor, third: null, fourth: undefined, fifth: mockTensor });
 
   // Must call dispose exactly ONCE despite 3 references
   assert.equal(disposeCalls, 1);
@@ -581,20 +614,24 @@ test('Phase 3 Cancellation: abortController halts queue processing without leavi
       await new Promise((r) => setTimeout(r, 80));
       return {
         bubbles: [],
-        rawTextExtract: '',
-        visualContext: '',
-        success: true,
+        pageContext: '',
+        detectedGlossaryTerms: [],
       };
     },
     savePageBubbles: async () => {},
     getPageBubbles: async () => [],
-    getRollingContextForPage: async () => undefined,
+    getRollingContextForPage: async () => ({
+      summary: '',
+      activeCharactersPrompt: '',
+      terminologyPrompt: '',
+      relationshipPrompt: '',
+    }),
   });
 
   queue.enqueue([
-    { pageId: 'p-cancel-1', pageIndex: 1, options: { apiKey: 'key', eloquenceLevel: 'rich' } },
-    { pageId: 'p-cancel-2', pageIndex: 2, options: { apiKey: 'key', eloquenceLevel: 'rich' } },
-    { pageId: 'p-cancel-3', pageIndex: 3, options: { apiKey: 'key', eloquenceLevel: 'rich' } },
+    { pageId: 'p-cancel-1', pageIndex: 1, options: { apiKey: 'key', selectedModel: 'gemini-3.8-flash', eloquenceLevel: 2, includeSFX: true } },
+    { pageId: 'p-cancel-2', pageIndex: 2, options: { apiKey: 'key', selectedModel: 'gemini-3.8-flash', eloquenceLevel: 2, includeSFX: true } },
+    { pageId: 'p-cancel-3', pageIndex: 3, options: { apiKey: 'key', selectedModel: 'gemini-3.8-flash', eloquenceLevel: 2, includeSFX: true } },
   ]);
 
   // Allow first page to begin processing, then cancel

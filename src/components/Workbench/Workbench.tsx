@@ -1479,6 +1479,7 @@ export const Workbench: React.FC<WorkbenchProps> = ({
         isScanningSinglePage={isScanningSinglePage}
         isScanningActive={isScanningActive}
         scanProgressText={scanProgressText}
+        projectId={folder?.id}
       />
 
       {/* Floating Review & Quality Control Panel */}

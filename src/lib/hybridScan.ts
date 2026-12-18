@@ -18,9 +18,13 @@ import { getPageBlob } from '../services/db';
 import { extractImageDimensions } from '../services/fileIngestion';
 import {
   calculateBoxIoU,
-  clampBox,
   computeBoxArea,
   createTransformRecord,
+  originalPixelBoxToNormalized1000,
+  pixelPolygonBounds,
+  validateNormalizedBox,
+  validatePixelBox,
+  validatePixelPolygon,
 } from './coordinateTransforms';
 import { performTargetedCropRetries } from './cropRetry';
 import { blobToBase64 } from './geminiScan';
@@ -217,10 +221,7 @@ function isAbortError(err: unknown): boolean {
 }
 
 function normalizeOptionalBox(rawBox: unknown): [number, number, number, number] | undefined {
-  if (!Array.isArray(rawBox) || rawBox.length !== 4) return undefined;
-  const nums = rawBox.map((v) => Number(v));
-  if (nums.some((n) => !Number.isFinite(n))) return undefined;
-  return clampBox([nums[0], nums[1], nums[2], nums[3]], 1000, 10);
+  return validateNormalizedBox(rawBox) || undefined;
 }
 
 export function validateHybridContextOutput(rawText: string): {
@@ -257,10 +258,12 @@ export function validateHybridContextOutput(rawText: string): {
   }
 
   const rawPanels = Array.isArray(parsed.panels) ? parsed.panels : [];
-  const panels = rawPanels.map((p: any, idx: number) => ({
-    panelId: typeof p?.panelId === 'string' && p.panelId.trim() ? p.panelId.trim() : `panel-${idx + 1}`,
-    box_2d: normalizeOptionalBox(p?.box_2d) || ([0, 0, 1000, 1000] as [number, number, number, number]),
-  }));
+  const panels = rawPanels.flatMap((p: any, idx: number) => {
+    const box_2d = normalizeOptionalBox(p?.box_2d);
+    return box_2d
+      ? [{ panelId: typeof p?.panelId === 'string' && p.panelId.trim() ? p.panelId.trim() : `panel-${idx + 1}`, box_2d }]
+      : [];
+  });
 
   const rawDecisions = Array.isArray(parsed.regionDecisions) ? parsed.regionDecisions : [];
   const regionDecisions: HybridRegionDecision[] = rawDecisions
@@ -435,13 +438,15 @@ export function deduplicateLocalCandidates(regions: TextRegion[]): {
   let droppedDuplicateCount = 0;
 
   for (const candidate of sorted) {
-    const box = clampBox(candidate.geometry.box_2d, 1000, 10);
+    const box = validateNormalizedBox(candidate.geometry.box_2d);
+    if (!box) continue;
     const hasText = isMeaningfulLinguisticContent(candidate.rawOCR);
 
     let duplicateOfIndex = -1;
     for (let i = 0; i < kept.length; i++) {
       const existing = kept[i];
-      const existingBox = clampBox(existing.geometry.box_2d, 1000, 10);
+      const existingBox = validateNormalizedBox(existing.geometry.box_2d);
+      if (!existingBox) continue;
       const iou = calculateBoxIoU(box, existingBox);
       const ioMin = computeIntersectionOverMinArea(box, existingBox);
 
@@ -692,7 +697,7 @@ async function defaultRunGeminiContextPass(options: {
   // Inject active Reference Sets from Training Studio if present
   try {
     const trainingContext = await assembleTaskTrainingContext({
-      task: 'page_scan',
+      task: 'scanning_classification',
       model: selectedModel,
       operationId: `scan_hybrid_${Date.now()}`,
     });
@@ -1010,7 +1015,7 @@ export async function scanMangaPageHybridWithMeta(
 
     const finalRemedy = remedy || defaultRemedy;
 
-    if (options.allowGeminiFallback === true) {
+    if (options.scanProfile !== 'precision' && options.allowGeminiFallback === true) {
       emitDiagnosticBoundary({
         subsystem: 'scanning-ocr',
         component: 'HybridScanner',
@@ -1059,7 +1064,7 @@ export async function scanMangaPageHybridWithMeta(
       subsystem: 'scanning-ocr',
       component: 'HybridScanner',
       operation: 'localOcrFailure',
-      eventType: 'failure',
+      eventType: 'error',
       severity: 'error',
       status: 'failed',
       correlationId,
@@ -1072,7 +1077,7 @@ export async function scanMangaPageHybridWithMeta(
       {
         issueId: `issue-${pageId}-${fallbackReason}`,
         flag: 'STAGE_UNAVAILABLE',
-        severity: 'error',
+        severity: 'blocker',
         affectedRegionIds: [],
         reason: `${finalError} Remedy: ${finalRemedy}`,
         retryable: fallbackReason !== 'model_ineligible_production',
@@ -1202,15 +1207,36 @@ export async function scanMangaPageHybridWithMeta(
 
   // 5. Assign unique page-scoped IDs and suppress overlapping sub-line / empty fragments
   const seenRegionIds = new Set<string>();
-  const scopedRegions: TextRegion[] = localResult.textRegions.map((r, idx) => ({
-    ...r,
-    regionId: buildUniquePageRegionId(pageId, r.regionId || `local-${idx + 1}`, idx, seenRegionIds),
-    geometry: {
-      coordinateSpace: 'normalized_1000',
-      box_2d: clampBox(r.geometry.box_2d, 1000, 10),
-      polygon: r.geometry.polygon,
-    },
-  }));
+  const scopedRegions: TextRegion[] = localResult.textRegions.flatMap((r, idx) => {
+    const pixelPolygon = r.geometry.pixelPolygon
+      ? validatePixelPolygon(r.geometry.pixelPolygon, dimensions.width, dimensions.height)
+      : undefined;
+    if (r.geometry.pixelPolygon && !pixelPolygon) return [];
+
+    const pixelBox = r.geometry.pixelBox
+      ? validatePixelBox(r.geometry.pixelBox, dimensions.width, dimensions.height)
+      : pixelPolygon
+        ? validatePixelBox(pixelPolygonBounds(pixelPolygon), dimensions.width, dimensions.height)
+        : undefined;
+    if ((r.geometry.pixelBox || pixelPolygon) && !pixelBox) return [];
+
+    const box_2d = pixelBox
+      ? originalPixelBoxToNormalized1000(pixelBox, dimensions.width, dimensions.height)
+      : validateNormalizedBox(r.geometry.box_2d);
+    if (!box_2d) return [];
+
+    return [{
+      ...r,
+      regionId: buildUniquePageRegionId(pageId, r.regionId || `local-${idx + 1}`, idx, seenRegionIds),
+      geometry: {
+        ...r.geometry,
+        coordinateSpace: 'normalized_1000',
+        box_2d,
+        ...(pixelBox ? { pixelBox } : {}),
+        ...(pixelPolygon ? { pixelPolygon } : {}),
+      },
+    }];
+  });
 
   const { deduplicated, droppedDuplicateCount } = deduplicateLocalCandidates(scopedRegions);
 
@@ -1358,7 +1384,7 @@ export async function scanMangaPageHybridWithMeta(
     panelId: p.panelId || `panel-${idx + 1}`,
     geometry: {
       coordinateSpace: 'normalized_1000',
-      box_2d: clampBox(p.box_2d, 1000, 10),
+      box_2d: p.box_2d,
     },
     detectionConfidence: 0.92,
     sequenceIndex: idx + 1,
@@ -1483,9 +1509,9 @@ export async function scanMangaPageHybridWithMeta(
     finalRegions.push({
       ...region,
       geometry: {
+        ...region.geometry,
         coordinateSpace: 'normalized_1000',
         box_2d,
-        polygon: region.geometry.polygon,
       },
       rawOCR: finalText,
       normalizedText: finalText,

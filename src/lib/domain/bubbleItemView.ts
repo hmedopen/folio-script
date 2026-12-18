@@ -25,23 +25,33 @@ export function createBubbleItemView(
   const targetRegionId = contentRecord.regionTargets[0]?.regionId;
   const targetRegion = targetRegionId ? domainState.textRegions[targetRegionId] : undefined;
   const container = targetRegion?.containerId ? domainState.containers[targetRegion.containerId] : undefined;
+  const legacyList = domainState.extensions?.legacyPayload?.bubbles as BubbleItem[] | undefined;
+  const legacyItem = legacyList?.find((b) => b.id === contentRecord.contentId);
 
   // Authoritative tight geometry: text region polygon -> container body contour -> fallback
   const pixelPolygon =
     targetRegion?.geometry?.pixelPolygon ||
     container?.geometry?.bodyContour ||
+    legacyItem?.pixelPolygon ||
     undefined;
 
   const pixelBox: PixelBox = pixelPolygon && pixelPolygon.length >= 3
     ? computeBoundingBox(pixelPolygon)
-    : [0, 0, 100, 100];
+    : legacyItem?.pixelBox || (legacyItem?.box_2d
+      ? [
+          (legacyItem.box_2d[0] / 1000) * height,
+          (legacyItem.box_2d[1] / 1000) * width,
+          (legacyItem.box_2d[2] / 1000) * height,
+          (legacyItem.box_2d[3] / 1000) * width,
+        ]
+      : [0, 0, 0, 0]);
 
   // Normalized 0-1000 bounding box
   const box_2d: [number, number, number, number] = [
-    Math.max(0, Math.min(1000, Math.round((pixelBox[0] / height) * 1000))),
-    Math.max(0, Math.min(1000, Math.round((pixelBox[1] / width) * 1000))),
-    Math.max(0, Math.min(1000, Math.round((pixelBox[2] / height) * 1000))),
-    Math.max(0, Math.min(1000, Math.round((pixelBox[3] / width) * 1000))),
+    Math.max(0, Math.min(1000, (pixelBox[0] / height) * 1000)),
+    Math.max(0, Math.min(1000, (pixelBox[1] / width) * 1000)),
+    Math.max(0, Math.min(1000, (pixelBox[2] / height) * 1000)),
+    Math.max(0, Math.min(1000, (pixelBox[3] / width) * 1000)),
   ];
 
   // Review flags adapter
@@ -57,9 +67,6 @@ export function createBubbleItemView(
     contentRecord.orderState?.isUserPinned ||
     contentRecord.provenance?.sourceText?.source === 'user_manual'
   );
-
-  const legacyList = domainState.extensions?.legacyPayload?.bubbles as BubbleItem[] | undefined;
-  const legacyItem = legacyList?.find((b) => b.id === contentRecord.contentId);
 
   return {
     id: contentRecord.contentId,
@@ -180,8 +187,8 @@ export function applyBubblePatchToDomainState(
       newPoly = patch.pixelPolygon.map(([x, y]) => [Number(x), Number(y)] as Point2D);
     } else if (Array.isArray(patch.manualPolygon) && patch.manualPolygon.length >= 3) {
       newPoly = patch.manualPolygon.map(([x, y]) => [
-        Number(Math.round(((x / 1000) * width) * 1000) / 1000),
-        Number(Math.round(((y / 1000) * height) * 1000) / 1000),
+        Math.round(((x / 1000) * width) * 1000) / 1000,
+        Math.round(((y / 1000) * height) * 1000) / 1000,
       ] as Point2D);
     } else if (Array.isArray(patch.pixelBox) && patch.pixelBox.length === 4) {
       const [minY, minX, maxY, maxX] = patch.pixelBox;

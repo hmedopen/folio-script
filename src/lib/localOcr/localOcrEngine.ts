@@ -38,10 +38,13 @@ export interface LocalOcrEngineDeps {
   createWorker?: () => WorkerLike;
   wasmPaths?: string;
   cancellationTimeoutMs?: number;
+  /** Maximum worker silence between progress messages before a job is considered stuck. */
+  workerInactivityTimeoutMs?: number;
   restoreWorkerRuntime?: (worker: WorkerLike) => Promise<void> | void;
 }
 
 const DEFAULT_CANCELLATION_TIMEOUT_MS = 5000;
+const DEFAULT_WORKER_INACTIVITY_TIMEOUT_MS = 60_000;
 
 function defaultCreateWorker(): WorkerLike {
   if (typeof Worker !== 'function') {
@@ -185,6 +188,13 @@ export class LocalOcrEngineService {
       return raw;
     }
     return DEFAULT_CANCELLATION_TIMEOUT_MS;
+  }
+
+  private getWorkerInactivityTimeoutMs(): number {
+    const raw = this.deps.workerInactivityTimeoutMs;
+    return typeof raw === 'number' && Number.isFinite(raw) && raw > 0
+      ? raw
+      : DEFAULT_WORKER_INACTIVITY_TIMEOUT_MS;
   }
 
   private getOrCreateWorker(): WorkerLike {
@@ -413,6 +423,22 @@ export class LocalOcrEngineService {
         let cancelTimer: ReturnType<typeof setTimeout> | null = null;
         let watchdogTimer: ReturnType<typeof setTimeout> | null = null;
 
+        const armWatchdog = () => {
+          clearWatchdogTimer();
+          watchdogTimer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            try {
+              worker.terminate();
+            } catch {
+              // Ignore termination error
+            }
+            this.clearWorkerSessionState(worker);
+            reject(new Error(`Local OCR worker made no progress for ${this.getWorkerInactivityTimeoutMs()}ms.`));
+          }, this.getWorkerInactivityTimeoutMs());
+        };
+
         const clearCancelTimer = () => {
           if (cancelTimer !== null) {
             clearTimeout(cancelTimer);
@@ -498,8 +524,13 @@ export class LocalOcrEngineService {
 
         const onMessage = (ev: MessageEvent<WorkerOcrResponse> | { data: WorkerOcrResponse }) => {
           const msg = ev.data;
+          if (msg?.type === 'worker_ready') return;
           if (!msg || !('jobId' in msg) || msg.jobId !== jobId) {
             // Stale or unrelated job message -> ignore strictly
+            return;
+          }
+          if (msg.type === 'job_progress') {
+            armWatchdog();
             return;
           }
           if (settled) {
@@ -611,19 +642,9 @@ export class LocalOcrEngineService {
         };
 
         try {
-          // Arm 25-second watchdog timer against silent WASM/worker deadlock
-          watchdogTimer = setTimeout(() => {
-            if (settled) return;
-            settled = true;
-            cleanup();
-            try {
-              worker.terminate();
-            } catch {
-              // Ignore termination error
-            }
-            this.clearWorkerSessionState(worker);
-            reject(new Error('Local OCR worker timed out (exceeded 25000ms limit).'));
-          }, 25000);
+          // Bound worker silence, while progress messages keep long initialization and
+          // multi-tile pages alive. This still terminates a genuinely stalled worker.
+          armWatchdog();
 
           // Transfer only the per-page image ArrayBuffer
           worker.postMessage(request, [imageBytes]);

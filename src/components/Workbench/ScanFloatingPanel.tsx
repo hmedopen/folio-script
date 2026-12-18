@@ -3,7 +3,7 @@
  * Dedicated scanning floating window with Page / Chapter triggers, engine switches, and Scanning settings routing.
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { 
   Sparkles, 
   Settings, 
@@ -12,6 +12,7 @@ import {
   CheckCircle2
 } from 'lucide-react';
 import { FloatingWindow } from '../Tools/FloatingWindow';
+import { settingsService } from '../../services/settings/settingsService';
 
 interface ScanFloatingPanelProps {
   isOpen: boolean;
@@ -22,6 +23,7 @@ interface ScanFloatingPanelProps {
   isScanningSinglePage: boolean;
   isScanningActive: boolean;
   scanProgressText?: string | null;
+  projectId?: string | null;
 }
 
 export const ScanFloatingPanel: React.FC<ScanFloatingPanelProps> = ({
@@ -33,8 +35,16 @@ export const ScanFloatingPanel: React.FC<ScanFloatingPanelProps> = ({
   isScanningSinglePage,
   isScanningActive,
   scanProgressText,
+  projectId = null,
 }) => {
-  const [enginePreset, setEnginePreset] = useState<'fast' | 'precision' | 'balanced'>('balanced');
+  const [settingsRevision, setSettingsRevision] = useState(() => settingsService.getRevision());
+  const scanProfile = settingsService.getEffectiveValue<string>('scanning.profile', { projectId }).value || 'fast';
+  useEffect(() => settingsService.subscribe(() => setSettingsRevision(settingsService.getRevision())), []);
+  void settingsRevision;
+  const setScanProfile = (profile: 'fast' | 'precision') => settingsService.setSettingValue('scanning.profile', profile, {
+    projectId: projectId || undefined,
+    scope: projectId ? 'project' : 'global',
+  });
   const [autoDetectBubbles, setAutoDetectBubbles] = useState(true);
   const [contourSnapping, setContourSnapping] = useState(true);
   const [strictSfxGating, setStrictSfxGating] = useState(true);
@@ -117,14 +127,14 @@ export const ScanFloatingPanel: React.FC<ScanFloatingPanelProps> = ({
         {/* Engine Preset Selector */}
         <div className="bg-[#090a0e] border border-white/[0.06] rounded-xl p-2.5 space-y-1.5 shrink-0">
           <label className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 block">
-            Engine Preset
+            Scanning Mode
           </label>
-          <div className="grid grid-cols-3 gap-1 bg-[#050608] border border-white/[0.08] p-1 rounded-lg">
+          <div className="grid grid-cols-2 gap-1 bg-[#050608] border border-white/[0.08] p-1 rounded-lg">
             <button
               type="button"
-              onClick={() => setEnginePreset('fast')}
+              onClick={() => setScanProfile('fast')}
               className={`py-1 rounded text-[11px] font-medium transition-colors cursor-pointer ${
-                enginePreset === 'fast'
+                scanProfile === 'fast'
                   ? 'bg-white text-black font-semibold shadow-xs'
                   : 'text-zinc-400 hover:text-white'
               }`}
@@ -133,20 +143,9 @@ export const ScanFloatingPanel: React.FC<ScanFloatingPanelProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setEnginePreset('balanced')}
+              onClick={() => setScanProfile('precision')}
               className={`py-1 rounded text-[11px] font-medium transition-colors cursor-pointer ${
-                enginePreset === 'balanced'
-                  ? 'bg-blue-600 text-white font-semibold shadow-xs'
-                  : 'text-zinc-400 hover:text-white'
-              }`}
-            >
-              Balanced
-            </button>
-            <button
-              type="button"
-              onClick={() => setEnginePreset('precision')}
-              className={`py-1 rounded text-[11px] font-medium transition-colors cursor-pointer ${
-                enginePreset === 'precision'
+                scanProfile === 'precision'
                   ? 'bg-white text-black font-semibold shadow-xs'
                   : 'text-zinc-400 hover:text-white'
               }`}
@@ -204,7 +203,7 @@ export const ScanFloatingPanel: React.FC<ScanFloatingPanelProps> = ({
 
         {/* Footer Note */}
         <div className="text-[11px] font-mono text-zinc-500 px-1 shrink-0 flex items-center justify-between">
-          <span>Engine presets calibrate speed and segmentation depth.</span>
+          <span>Mode is shared with Scanning &amp; OCR settings.</span>
         </div>
       </div>
     </FloatingWindow>

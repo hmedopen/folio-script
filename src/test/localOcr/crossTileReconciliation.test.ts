@@ -5,7 +5,6 @@ import {
   fuseTiledComicDetections,
   validateClusterGraph,
   stitchSeamPolygons,
-  areCrossTileBoundarySplitPieces,
   type Point2D,
 } from '../../lib/localOcr/geometryFusion.ts';
 import { originalPixelsToDerivedNormalized } from '../../lib/localOcr/coordinatePipeline.ts';

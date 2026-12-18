@@ -1,5 +1,9 @@
 import type { TileTransformRecord } from '../../types/localOcr.ts';
-import { clampBox } from '../coordinateTransforms.ts';
+import {
+  normalizedBoxToOriginalPixelBox,
+  originalPixelBoxToNormalized1000,
+  originalPixelPolygonToNormalized1000,
+} from '../coordinateTransforms';
 
 /**
  * Maps a bounding box from tile detector input space [ymin, xmin, ymax, xmax] (pixels in 0..inputDim)
@@ -12,6 +16,10 @@ export function tileInputBoxToOriginalPixels(
   sourceHeight: number
 ): [number, number, number, number] {
   const [inYmin, inXmin, inYmax, inXmax] = tileInputBox;
+  if (
+    tileInputBox.some((value) => !Number.isFinite(value)) ||
+    inYmin >= inYmax || inXmin >= inXmax || tile.scaleX <= 0 || tile.scaleY <= 0
+  ) return [0, 0, 0, 0];
 
   const validInputW = tile.inputWidth - tile.padRight;
   const validInputH = tile.inputHeight - tile.padBottom;
@@ -26,10 +34,10 @@ export function tileInputBoxToOriginalPixels(
   const localYmax = clampedInYmax / tile.scaleY;
   const localXmax = clampedInXmax / tile.scaleX;
 
-  const pageYmin = Math.max(0, Math.min(sourceHeight, Math.round(tile.originY + localYmin)));
-  const pageXmin = Math.max(0, Math.min(sourceWidth, Math.round(tile.originX + localXmin)));
-  const pageYmax = Math.max(0, Math.min(sourceHeight, Math.round(tile.originY + localYmax)));
-  const pageXmax = Math.max(0, Math.min(sourceWidth, Math.round(tile.originX + localXmax)));
+  const pageYmin = Math.max(0, Math.min(sourceHeight, tile.originY + localYmin));
+  const pageXmin = Math.max(0, Math.min(sourceWidth, tile.originX + localXmin));
+  const pageYmax = Math.max(0, Math.min(sourceHeight, tile.originY + localYmax));
+  const pageXmax = Math.max(0, Math.min(sourceWidth, tile.originX + localXmax));
 
   const y1 = Math.min(pageYmin, pageYmax);
   const y2 = Math.max(pageYmin, pageYmax);
@@ -73,8 +81,8 @@ export function cropPolygonToOriginalPixels(
   sourceHeight: number
 ): Array<[number, number]> {
   return polygon.map(([cx, cy]) => [
-    Math.max(0, Math.min(sourceWidth, Math.round(cropOriginX + cx))),
-    Math.max(0, Math.min(sourceHeight, Math.round(cropOriginY + cy))),
+    Math.max(0, Math.min(sourceWidth, cropOriginX + cx)),
+    Math.max(0, Math.min(sourceHeight, cropOriginY + cy)),
   ]);
 }
 
@@ -87,46 +95,37 @@ export function pixelPolygonToPixelBox(
   sourceHeight: number
 ): [number, number, number, number] {
   if (!polygon || polygon.length === 0) {
-    return [0, 0, 1, 1];
+    return [0, 0, 0, 0];
   }
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
   let maxY = -Infinity;
   for (const [x, y] of polygon) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return [0, 0, 0, 0];
     if (x < minX) minX = x;
     if (y < minY) minY = y;
     if (x > maxX) maxX = x;
     if (y > maxY) maxY = y;
   }
   return [
-    Math.max(0, Math.min(sourceHeight, Math.round(minY))),
-    Math.max(0, Math.min(sourceWidth, Math.round(minX))),
-    Math.max(0, Math.min(sourceHeight, Math.round(maxY))),
-    Math.max(0, Math.min(sourceWidth, Math.round(maxX))),
+    Math.max(0, Math.min(sourceHeight, minY)),
+    Math.max(0, Math.min(sourceWidth, minX)),
+    Math.max(0, Math.min(sourceHeight, maxY)),
+    Math.max(0, Math.min(sourceWidth, maxX)),
   ];
 }
 
 /**
  * Converts original page pixel coordinates [ymin, xmin, ymax, xmax] to Folio Script's
- * canonical 0-1000 normalized contract, preserving fine line granularity (minDimension=1).
+ * canonical 0-1000 normalized contract without quantizing small detections.
  */
 export function originalPixelsToNormalized1000(
   pixelBox: [number, number, number, number],
   sourceWidth: number,
-  sourceHeight: number,
-  minDimension = 1
+  sourceHeight: number
 ): [number, number, number, number] {
-  if (sourceWidth <= 0 || sourceHeight <= 0) {
-    return clampBox(pixelBox, 1000, minDimension);
-  }
-  const [ymin, xmin, ymax, xmax] = pixelBox;
-  const normYmin = Math.round((ymin / sourceHeight) * 1000);
-  const normXmin = Math.round((xmin / sourceWidth) * 1000);
-  const normYmax = Math.round((ymax / sourceHeight) * 1000);
-  const normXmax = Math.round((xmax / sourceWidth) * 1000);
-
-  return clampBox([normYmin, normXmin, normYmax, normXmax], 1000, minDimension);
+  return originalPixelBoxToNormalized1000(pixelBox, sourceWidth, sourceHeight);
 }
 
 /**
@@ -137,13 +136,7 @@ export function normalized1000ToOriginalPixels(
   sourceWidth: number,
   sourceHeight: number
 ): [number, number, number, number] {
-  const [ymin, xmin, ymax, xmax] = clampBox(normBox, 1000, 1);
-  return [
-    Math.round((ymin / 1000) * sourceHeight),
-    Math.round((xmin / 1000) * sourceWidth),
-    Math.round((ymax / 1000) * sourceHeight),
-    Math.round((xmax / 1000) * sourceWidth),
-  ];
+  return normalizedBoxToOriginalPixelBox(normBox, sourceWidth, sourceHeight);
 }
 
 /**
@@ -221,9 +214,5 @@ export function pixelPolygonToNormalized1000(
   sourceWidth: number,
   sourceHeight: number
 ): Array<[number, number]> {
-  if (sourceWidth <= 0 || sourceHeight <= 0) return [...polygon];
-  return polygon.map(([px, py]) => [
-    Math.max(0, Math.min(1000, Math.round((px / sourceWidth) * 1000))),
-    Math.max(0, Math.min(1000, Math.round((py / sourceHeight) * 1000))),
-  ]);
+  return originalPixelPolygonToNormalized1000(polygon, sourceWidth, sourceHeight);
 }

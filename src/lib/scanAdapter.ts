@@ -14,13 +14,99 @@ import type { BubbleItem, ReviewFlagItem } from '../types/workbench';
 import type { CustomTyperConfig, TyperSettings } from '../types/typers';
 import { resolveCanonicalTyper } from '../types/typers';
 import type {
+  OcrLineSegment,
   PageScanResult,
   TextRegion,
   GenericTextClass,
   ScanIssue,
 } from '../types/scanning';
-import { clampBox } from './coordinateTransforms';
+import {
+  originalPixelBoxToNormalized1000,
+  pixelPolygonBounds,
+  validateNormalizedBox,
+  validatePixelBox,
+  validatePixelPolygon,
+} from './coordinateTransforms';
 import { derivedNormalizedToOriginalPixels } from './localOcr/coordinatePipeline';
+
+function validatePixelBoxWithoutDimensions(box: unknown): [number, number, number, number] | null {
+  if (!Array.isArray(box) || box.length !== 4 || box.some((value) => typeof value !== 'number' || !Number.isFinite(value))) return null;
+  const [ymin, xmin, ymax, xmax] = box as number[];
+  return ymin >= 0 && xmin >= 0 && ymin < ymax && xmin < xmax
+    ? [ymin, xmin, ymax, xmax]
+    : null;
+}
+
+function validatePixelPolygonWithoutDimensions(polygon: unknown): Array<[number, number]> | null {
+  if (!Array.isArray(polygon) || polygon.length < 3) return null;
+  const points: Array<[number, number]> = [];
+  for (const point of polygon) {
+    if (
+      !Array.isArray(point) || point.length !== 2 ||
+      point.some((value) => typeof value !== 'number' || !Number.isFinite(value) || value < 0)
+    ) return null;
+    points.push([point[0], point[1]]);
+  }
+  return points;
+}
+
+export function normalizeOcrLineSegments(
+  segments: OcrLineSegment[] | undefined,
+  sourceWidth: number,
+  sourceHeight: number
+): NonNullable<BubbleItem['lineSegments']> {
+  if (!Array.isArray(segments)) return [];
+  const hasSourceDimensions = sourceWidth > 0 && sourceHeight > 0;
+  const normalized = [] as NonNullable<BubbleItem['lineSegments']>;
+
+  for (const segment of segments) {
+    if (!segment || typeof segment !== 'object' || !segment.geometry || typeof segment.geometry !== 'object') continue;
+    const geometry = segment.geometry;
+    let box: [number, number, number, number] | null = null;
+    if (geometry.pixelBox && hasSourceDimensions) {
+      const pixels = validatePixelBox(geometry.pixelBox, sourceWidth, sourceHeight);
+      if (pixels) box = originalPixelBoxToNormalized1000(pixels, sourceWidth, sourceHeight);
+    } else if (geometry.coordinateSpace === 'normalized_1000') {
+      box = validateNormalizedBox(geometry.box_2d);
+    } else if (geometry.coordinateSpace === 'original' && hasSourceDimensions) {
+      const pixels = validatePixelBox(geometry.box_2d, sourceWidth, sourceHeight);
+      if (pixels) box = originalPixelBoxToNormalized1000(pixels, sourceWidth, sourceHeight);
+    }
+    if (!box) continue;
+
+    let polygon: Array<[number, number]> | undefined;
+    if (geometry.pixelPolygon && hasSourceDimensions) {
+      const pixels = validatePixelPolygon(geometry.pixelPolygon, sourceWidth, sourceHeight);
+      if (pixels) polygon = pixels.map(([x, y]) => [
+        (x / sourceWidth) * 1000,
+        (y / sourceHeight) * 1000,
+      ]);
+    } else if (geometry.coordinateSpace === 'normalized_1000' && Array.isArray(geometry.polygon)) {
+      const points = geometry.polygon;
+      if (points.length >= 3 && points.every((point) =>
+        Array.isArray(point) && point.length === 2 && point.every((value) =>
+          typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1000
+        )
+      )) polygon = points.map(([x, y]) => [x, y] as [number, number]);
+    } else if (geometry.coordinateSpace === 'original' && geometry.polygon && hasSourceDimensions) {
+      const pixels = validatePixelPolygon(geometry.polygon, sourceWidth, sourceHeight);
+      if (pixels) polygon = pixels.map(([x, y]) => [
+        (x / sourceWidth) * 1000,
+        (y / sourceHeight) * 1000,
+      ]);
+    }
+
+    normalized.push({
+      lineId: segment.lineId,
+      geometry: { coordinateSpace: 'normalized_1000', box_2d: box, ...(polygon ? { polygon } : {}) },
+      text: segment.text,
+      recognitionConfidence: segment.recognitionConfidence,
+      detectionConfidence: segment.detectionConfidence,
+      isVertical: segment.isVertical,
+    });
+  }
+  return normalized;
+}
 
 /**
  * Deterministic mapping from GenericTextClass to default Typer Config.
@@ -142,7 +228,45 @@ export function scanResultToBubbleItems(
     }
   }
 
-  return scan.regions.map((region, idx) => {
+  const sourceWidth = scan.sourceDimensions?.width || 0;
+  const sourceHeight = scan.sourceDimensions?.height || 0;
+  const hasSourceDimensions = sourceWidth > 0 && sourceHeight > 0;
+
+  return scan.regions.flatMap((region, idx) => {
+    const validatedPixelPolygon = region.geometry.pixelPolygon
+      ? hasSourceDimensions
+        ? validatePixelPolygon(region.geometry.pixelPolygon, sourceWidth, sourceHeight)
+        : validatePixelPolygonWithoutDimensions(region.geometry.pixelPolygon)
+      : undefined;
+    if (region.geometry.pixelPolygon && !validatedPixelPolygon) return [];
+    const pixelPolygon = validatedPixelPolygon || undefined;
+
+    const validatedPixelBox = region.geometry.pixelBox
+      ? hasSourceDimensions
+        ? validatePixelBox(region.geometry.pixelBox, sourceWidth, sourceHeight)
+        : validatePixelBoxWithoutDimensions(region.geometry.pixelBox)
+      : pixelPolygon
+        ? hasSourceDimensions
+          ? validatePixelBox(pixelPolygonBounds(pixelPolygon), sourceWidth, sourceHeight)
+          : validatePixelBoxWithoutDimensions(pixelPolygonBounds(pixelPolygon))
+        : undefined;
+    if ((region.geometry.pixelBox || pixelPolygon) && !validatedPixelBox) return [];
+    const pixelBox = validatedPixelBox || undefined;
+
+    const normalizedBox = pixelBox && hasSourceDimensions
+      ? originalPixelBoxToNormalized1000(pixelBox, sourceWidth, sourceHeight)
+      : validateNormalizedBox(region.geometry.box_2d);
+    if (!normalizedBox) return [];
+
+    const resolvedPixelBox = pixelBox || (hasSourceDimensions
+      ? validatePixelBox(
+          derivedNormalizedToOriginalPixels(normalizedBox, sourceWidth, sourceHeight),
+          sourceWidth,
+          sourceHeight
+        ) || undefined
+      : undefined);
+    if (hasSourceDimensions && !resolvedPixelBox) return [];
+
     const existing = existingMap.get(region.regionId);
     const isManuallyEdited = existing?.isManuallyEdited || region.isManuallyEdited || false;
 
@@ -195,20 +319,21 @@ export function scanResultToBubbleItems(
         mergedFlags.push(nf);
       }
     }
+    const normalizedLineSegments = normalizeOcrLineSegments(region.lineSegments, sourceWidth, sourceHeight);
 
-    const safeBox = clampBox(region.geometry.box_2d, 1000);
-
-    return {
+    return [{
       id: region.regionId,
       pageId: scan.pageId,
       index: region.order.sequenceIndex || idx + 1,
-      box_2d: safeBox,
-      pixelBox: region.geometry.pixelBox,
-      pixelPolygon: region.geometry.pixelPolygon,
+      box_2d: normalizedBox,
+      pixelBox: resolvedPixelBox,
+      pixelPolygon,
       regionId: existing?.regionId || region.regionId,
       ocrPolygon: region.geometry.polygon || existing?.ocrPolygon,
       ocrAlternatives: region.ocrAlternatives || existing?.ocrAlternatives,
-      lineSegments: region.lineSegments || existing?.lineSegments,
+      lineSegments: normalizedLineSegments.length > 0
+        ? normalizedLineSegments
+        : existing?.lineSegments,
       interpretation: region.interpretation || existing?.interpretation,
       type: selectedType,
       typerPrefix: selectedPrefix,
@@ -223,7 +348,7 @@ export function scanResultToBubbleItems(
       confidence: region.confidence?.ocr ?? 0.9,
       isManuallyEdited,
       updatedAt: Date.now(),
-    };
+    }];
   });
 }
 

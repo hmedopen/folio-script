@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { Plus, Trash2, Edit2, Check, X, FileText, Sparkles, Terminal } from 'lucide-react';
+import React, { useState } from 'react';
+import { Plus, Trash2, Edit2, X, FileText, Sparkles, Terminal } from 'lucide-react';
 import { SettingsSwitch } from '../SettingsSwitch';
 
 export interface SavedPromptItem {

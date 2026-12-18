@@ -99,6 +99,7 @@ export interface ExecutePipelineDeps {
     numThreads: number,
     simd: boolean
   ) => Promise<OcrPipelineAdapter>;
+  onProgress?: (stage: string) => void;
 }
 
 function createWorkerAbortError(message = 'Local OCR job cancelled.'): Error {
@@ -157,6 +158,7 @@ export async function executeLocalPageOcrPipeline(
   isCancelled: () => boolean,
   deps: ExecutePipelineDeps = {}
 ): Promise<SerializableLocalOcrResult> {
+  deps.onProgress?.('initializing');
   if (isCancelled()) {
     throw createWorkerAbortError();
   }
@@ -191,6 +193,7 @@ export async function executeLocalPageOcrPipeline(
   }
 
   if (state.detectorKey !== detKey || !state.detectorSession) {
+    deps.onProgress?.('loading_detector');
     if (state.detectorSession) {
       await state.detectorSession.dispose();
       state.detectorSession = null;
@@ -218,6 +221,7 @@ export async function executeLocalPageOcrPipeline(
   }
 
   if (state.ocrKey !== ocrKey || !state.ocrAdapter) {
+    deps.onProgress?.('loading_ocr');
     if (state.ocrAdapter) {
       await state.ocrAdapter.dispose();
       state.ocrAdapter = null;
@@ -261,6 +265,7 @@ export async function executeLocalPageOcrPipeline(
   const decodeMs = Math.round(performance.now() - decodeStart);
 
   try {
+    deps.onProgress?.('planning_tiles');
     if (isCancelled()) {
       throw createWorkerAbortError();
     }
@@ -286,6 +291,7 @@ export async function executeLocalPageOcrPipeline(
       if (isCancelled()) {
         throw createWorkerAbortError();
       }
+      deps.onProgress?.(`detecting:${tile.tileId}`);
       try {
         const tileDets = await state.detectorSession.runTile(pageRgba, tile, detectorThreshold);
         rawDetections.push(...tileDets);
@@ -402,6 +408,7 @@ export async function executeLocalPageOcrPipeline(
       if (isCancelled()) {
         throw createWorkerAbortError();
       }
+      deps.onProgress?.(`recognizing:${succeededCrops + 1}/${textCandidates.length}`);
       try {
         const lines = await recognizeTextCandidateFromOriginal({
           adapter: state.ocrAdapter,
@@ -445,6 +452,7 @@ export async function executeLocalPageOcrPipeline(
     });
 
     const postprocessMs = Math.round(performance.now() - postStart - ocrMs);
+    deps.onProgress?.('assembling_result');
     const totalMs = Math.round(performance.now() - totalStart);
 
     const hasCropFailures = textCandidates.length > 0 && succeededCrops < textCandidates.length;
@@ -618,7 +626,10 @@ export function createWorkerRuntime(
         req,
         state,
         () => cancelledJobIds.has(jobId) || disposing,
-        deps
+        {
+          ...deps,
+          onProgress: (stage) => post({ type: 'job_progress', jobId, stage }),
+        }
       );
 
       if (cancelledJobIds.has(jobId) || disposing) {
@@ -764,4 +775,5 @@ if (isDedicatedWorkerScope) {
   self.addEventListener('message', (event: MessageEvent<WorkerOcrRequest>) => {
     void runtime.handleMessage(event.data);
   });
+  post({ type: 'worker_ready' });
 }

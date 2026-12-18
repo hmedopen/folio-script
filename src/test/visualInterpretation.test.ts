@@ -31,12 +31,9 @@ import assert from 'node:assert/strict';
 import {
   validateGeminiReadingOrder,
   applyReadingOrder,
-  inferHierarchicalReadingOrder,
 } from '../lib/readingOrder.ts';
 import {
   scanMangaPageHybridWithMeta,
-  validateHybridContextOutput,
-  type ValidatedHybridContextOutput,
 } from '../lib/hybridScan.ts';
 import {
   interpretPageVisualContext,
@@ -44,6 +41,8 @@ import {
 } from '../lib/geminiScan.ts';
 import { ScanQueueManager } from '../lib/scanQueue.ts';
 import type { TextRegion, PageScanResult } from '../types/scanning.ts';
+import type { LocalOcrScanResult } from '../types/localOcr.ts';
+import { createTransformRecord } from '../lib/coordinateTransforms.ts';
 import type { BubbleItem } from '../types/workbench.ts';
 import { DEFAULT_TYPERS, resolveTyperVisual, type CustomTyperConfig } from '../types/typers.ts';
 
@@ -89,6 +88,67 @@ function createSyntheticRegion(
       rationale: 'Initial sequence',
     },
     flags: [],
+  };
+}
+
+function createLocalOcrResult(pageId: string, textRegions: TextRegion[]): LocalOcrScanResult {
+  const sourceDimensions = { width: 1000, height: 1500 };
+  const readingConvention = 'manga_rtl' as const;
+  const resolvedRoute = 'ja_zh_ppocrv6_manga' as const;
+  return {
+    scanId: `local-${pageId}`,
+    pageId,
+    status: 'complete',
+    sourceDimensions,
+    readingConvention,
+    languageHint: 'ja',
+    resolvedRoute,
+    bubbleRegions: [],
+    textRegions,
+    lineSegments: [],
+    tiles: [],
+    modelsUsed: {
+      detectorModelId: 'comic-detector-v4-s-int8',
+      detectorRevision: 'test',
+      ocrModelId: 'ppocr-v6-manga',
+      ocrRevision: 'test',
+      routeId: resolvedRoute,
+      ocrRuntimeUsed: 'ort_web_adapter',
+      executionProvider: 'wasm',
+      simdEnabled: true,
+      threadsUsed: 1,
+    },
+    timings: {
+      initMs: 0,
+      decodeMs: 0,
+      detectorMs: 0,
+      ocrMs: 0,
+      postprocessMs: 0,
+      totalMs: 0,
+      tileCount: 0,
+      cropCount: 0,
+      measuredMemoryBytes: null,
+    },
+    partialFailures: [],
+    warnings: [],
+    toCanonicalPageScanResult: () => ({
+      scanId: `local-${pageId}`,
+      pageId,
+      sourceImageId: pageId,
+      sourceDimensions,
+      readingConvention,
+      status: 'complete',
+      panels: [],
+      regions: textRegions,
+      issues: [],
+      transformLedger: createTransformRecord({
+        sourceImageId: pageId,
+        sourceWidth: sourceDimensions.width,
+        sourceHeight: sourceDimensions.height,
+      }),
+      createdAt: Date.now(),
+      version: 1,
+    }),
   };
 }
 
@@ -190,11 +250,7 @@ test('Phase 2 Hybrid Scan: executes Gemini visual reading order and attaches int
       getModelProvider: () => ({
         getStatus: async () => ({ state: 'installed' } as any),
       } as any),
-      runLocalOcr: async () => ({
-        textRegions: regions,
-        bubbleRegions: [],
-        status: 'complete',
-      }),
+      runLocalOcr: async () => createLocalOcrResult('test-p2-order', regions),
       runGeminiContextPass: async (opts) => {
         passedCandidates = opts.candidates;
         return {
@@ -283,7 +339,7 @@ test('Phase 2 Fallback: invalid Gemini reading order falls back to geometric ord
       getPageBlob: async () => fakeBlob,
       extractImageDimensions: async () => ({ width: 1000, height: 1000 }),
       getModelProvider: () => ({ getStatus: async () => ({ state: 'installed' } as any) } as any),
-      runLocalOcr: async () => ({ textRegions: regions, status: 'complete' }),
+      runLocalOcr: async () => createLocalOcrResult('test-p2-order-fallback', regions),
       runGeminiContextPass: async () => ({
         pageContext: 'Scene',
         readingConventionCandidate: 'manga_rtl',
@@ -343,7 +399,7 @@ test('Phase 2 Typer Assignment: maps custom typers and handles invalid typers wi
       getPageBlob: async () => fakeBlob,
       extractImageDimensions: async () => ({ width: 1000, height: 1000 }),
       getModelProvider: () => ({ getStatus: async () => ({ state: 'installed' } as any) } as any),
-      runLocalOcr: async () => ({ textRegions: regions, status: 'complete' }),
+      runLocalOcr: async () => createLocalOcrResult('test-p2-typers', regions),
       runGeminiContextPass: async () => ({
         pageContext: 'Scene',
         readingOrder: ['reg-custom', 'reg-invalid-typer'],
@@ -410,7 +466,7 @@ test('Phase 2 Immutability: Gemini interpretation never alters OCR text or polyg
       getPageBlob: async () => fakeBlob,
       extractImageDimensions: async () => ({ width: 1000, height: 1000 }),
       getModelProvider: () => ({ getStatus: async () => ({ state: 'installed' } as any) } as any),
-      runLocalOcr: async () => ({ textRegions: regions, status: 'complete' }),
+      runLocalOcr: async () => createLocalOcrResult('test-p2-immutability', regions),
       runGeminiContextPass: async () => ({
         pageContext: 'Scene',
         readingOrder: ['reg-immutable'],
@@ -475,7 +531,7 @@ test('Phase 2 Independent Execution: interpretPageVisualContext re-interprets wi
       createSyntheticRegion('bubble-2', [300, 200, 400, 500], 'Dialogue line 2'),
     ],
     issues: [],
-    transformLedger: { sourceImageId: 'page-independent-1', sourceWidth: 1000, sourceHeight: 1500, steps: [] },
+    transformLedger: createTransformRecord({ sourceImageId: 'page-independent-1', sourceWidth: 1000, sourceHeight: 1500 }),
     visualContext: '',
     detectedGlossaryTerms: [],
     detectedCharacters: [],
@@ -492,10 +548,12 @@ test('Phase 2 Independent Execution: interpretPageVisualContext re-interprets wi
       box_2d: [100, 500, 200, 800],
       sourceText: 'Dialogue line 1',
       originalSourceText: 'Dialogue line 1',
+      rawTranslatedText: '',
       type: 'speech_bubbles',
       typerPrefix: '"":',
       translatedText: '',
       confidence: 0.9,
+      reviewFlags: [],
     },
     {
       id: 'bubble-2',
@@ -504,10 +562,12 @@ test('Phase 2 Independent Execution: interpretPageVisualContext re-interprets wi
       box_2d: [300, 200, 400, 500],
       sourceText: 'Dialogue line 2',
       originalSourceText: 'Dialogue line 2',
+      rawTranslatedText: '',
       type: 'speech_bubbles',
       typerPrefix: '"":',
       translatedText: '',
       confidence: 0.9,
+      reviewFlags: [],
     },
   ];
 
@@ -585,10 +645,12 @@ test('Phase 2 Independent Execution: interpretPageVisualContext re-interprets wi
   assert.equal(outcome.bubbles[1].typerPrefix, '():');
 
   // Verify persistence occurred
-  assert.ok(savedScanRecord);
-  assert.equal(savedScanRecord.interpretationStatus, 'complete');
-  assert.ok(savedBubblesRecord);
-  assert.equal(savedBubblesRecord.length, 2);
+  const persistedScanRecord = savedScanRecord as PageScanResult | null;
+  const persistedBubblesRecord = savedBubblesRecord as BubbleItem[] | null;
+  assert.ok(persistedScanRecord);
+  assert.equal(persistedScanRecord.interpretationStatus, 'complete');
+  assert.ok(persistedBubblesRecord);
+  assert.equal(persistedBubblesRecord.length, 2);
 });
 
 test('Phase 2 Statuses: queue tracks distinct OCR and interpretation lifecycle states', async () => {
@@ -643,7 +705,7 @@ test('Phase 2 SFX Behavior: disabling SFX filters out sfx text without suppressi
       getPageBlob: async () => fakeBlob,
       extractImageDimensions: async () => ({ width: 1000, height: 1000 }),
       getModelProvider: () => ({ getStatus: async () => ({ state: 'installed' } as any) } as any),
-      runLocalOcr: async () => ({ textRegions: regions, status: 'complete' }),
+      runLocalOcr: async () => createLocalOcrResult('test-p2-sfx-disabled', regions),
       runGeminiContextPass: async () => ({
         pageContext: 'Scene',
         readingOrder: ['reg-dialogue', 'reg-narration'],
@@ -680,6 +742,7 @@ test('Phase 2 Rescan Merge: interpretation metadata is preserved on unmodified b
       box_2d: [100, 100, 200, 300],
       sourceText: 'Existing dialogue line',
       originalSourceText: 'Existing dialogue line',
+      rawTranslatedText: 'ترجمة سابقة',
       type: 'shouting',
       typerPrefix: '%:',
       translatedText: 'ترجمة سابقة',
@@ -697,6 +760,7 @@ test('Phase 2 Rescan Merge: interpretation metadata is preserved on unmodified b
         isFallbackOrdering: false,
       },
       confidence: 0.95,
+      reviewFlags: [],
     },
   ];
 
@@ -716,19 +780,18 @@ test('Phase 2 Rescan Merge: interpretation metadata is preserved on unmodified b
       batchTranslateBubbles: async () => ({
         translationMap: new Map(),
         success: true,
+        requestedCount: 0,
+        translatedCount: 0,
       }),
     },
     hybridDeps: {
       getPageBlob: async () => fakeBlob,
       extractImageDimensions: async () => ({ width: 1000, height: 1000 }),
       getModelProvider: () => ({ getStatus: async () => ({ state: 'installed' } as any) } as any),
-      runLocalOcr: async () => ({
-        textRegions: [
+      runLocalOcr: async () => createLocalOcrResult('page-merge-1', [
           createSyntheticRegion('existing-b1', [100, 100, 200, 300], 'Existing dialogue line'),
           createSyntheticRegion('new-b2', [400, 100, 500, 300], 'Newly discovered line'),
-        ],
-        status: 'complete',
-      }),
+        ]),
       runGeminiContextPass: async (opts) => ({
         pageContext: 'Scene',
         readingOrder: opts.candidates.map((c) => c.regionId),
@@ -747,6 +810,8 @@ test('Phase 2 Rescan Merge: interpretation metadata is preserved on unmodified b
     },
   });
 
+  assert.ok(result.scanResult);
+  assert.equal(result.scanResult?.regions.length, 2);
   assert.equal(savedBubbles.length, 2);
   // Bubble 1 kept its existing translation and previous typer
   const b1 = savedBubbles.find((b) => b.id === 'existing-b1')!;
@@ -780,7 +845,7 @@ test('Phase 2 Reading Conventions: respects Webtoon vertical and Western LTR flo
       getPageBlob: async () => fakeBlob,
       extractImageDimensions: async () => ({ width: 600, height: 3000 }),
       getModelProvider: () => ({ getStatus: async () => ({ state: 'installed' } as any) } as any),
-      runLocalOcr: async () => ({ textRegions: webtoonRegions, status: 'complete' }),
+      runLocalOcr: async () => createLocalOcrResult('webtoon-p1', webtoonRegions),
       runGeminiContextPass: async (opts) => ({
         pageContext: 'Vertical webtoon scroll',
         readingConventionCandidate: 'webtoon_v',

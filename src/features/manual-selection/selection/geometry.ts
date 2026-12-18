@@ -104,7 +104,7 @@ export function normalizedBoxToOriginalPixels(
 ): [number, number, number, number] {
   const safeW = Math.max(1, sourceWidth);
   const safeH = Math.max(1, sourceHeight);
-  const [ymin, xmin, ymax, xmax] = clampNormalizedBox(box, 0.05);
+  const [ymin, xmin, ymax, xmax] = clampNormalizedBox(box, 0);
 
   const pymin = Math.max(0, Math.min(safeH - 1, Math.floor((ymin / 1000) * safeH)));
   const pxmin = Math.max(0, Math.min(safeW - 1, Math.floor((xmin / 1000) * safeW)));
@@ -124,15 +124,12 @@ export function originalPixelBoxToNormalized(
 ): NormalizedBox2D {
   const safeW = Math.max(1, sourceWidth);
   const safeH = Math.max(1, sourceHeight);
-  return clampNormalizedBox(
-    [
-      (pixelBox[0] / safeH) * 1000,
-      (pixelBox[1] / safeW) * 1000,
-      (pixelBox[2] / safeH) * 1000,
-      (pixelBox[3] / safeW) * 1000,
-    ],
-    0.05
-  );
+  return clampNormalizedBox([
+    (pixelBox[0] / safeH) * 1000,
+    (pixelBox[1] / safeW) * 1000,
+    (pixelBox[2] / safeH) * 1000,
+    (pixelBox[3] / safeW) * 1000,
+  ], 0);
 }
 
 /**
@@ -163,8 +160,8 @@ export function getMinNormalizedSpan(
   const safeW = Math.max(1, sourceWidth);
   const safeH = Math.max(1, sourceHeight);
   return {
-    minSpanX: Math.max(0.5, Math.min(20, (minPixels / safeW) * 1000)),
-    minSpanY: Math.max(0.2, Math.min(20, (minPixels / safeH) * 1000)),
+    minSpanX: (minPixels / safeW) * 1000,
+    minSpanY: (minPixels / safeH) * 1000,
   };
 }
 
@@ -185,7 +182,7 @@ export function deriveBoundingBoxFromPolygon(polygon: NormalizedPolygon): Normal
     if (x > maxX) maxX = x;
     if (y > maxY) maxY = y;
   }
-  return clampNormalizedBox([minY, minX, maxY, maxX], 0.2);
+  return clampNormalizedBox([minY, minX, maxY, maxX], 0);
 }
 
 /**
@@ -650,21 +647,47 @@ export function finalizeTwoPointBox(
   sourceHeight?: number,
   minPixels = 6
 ): NormalizedBox2D | null {
+  if (![...start, ...end].every(Number.isFinite)) return null;
   const box = clampNormalizedBox([
     roundNorm(Math.min(start[1], end[1])),
     roundNorm(Math.min(start[0], end[0])),
     roundNorm(Math.max(start[1], end[1])),
     roundNorm(Math.max(start[0], end[0])),
-  ]);
-  const { minSpanX, minSpanY } = getMinNormalizedSpan(
-    sourceWidth ?? 1000,
-    sourceHeight ?? 1000,
-    minPixels
-  );
-  if (box[3] - box[1] < minSpanX || box[2] - box[0] < minSpanY) {
+  ], 0);
+  const width = Math.max(1, sourceWidth ?? 1000);
+  const height = Math.max(1, sourceHeight ?? 1000);
+  const widthPixels = ((box[3] - box[1]) / 1000) * width;
+  const heightPixels = ((box[2] - box[0]) / 1000) * height;
+  if (widthPixels < minPixels || heightPixels < minPixels) {
     return null;
   }
   return box;
+}
+
+/** Creates a physically square click box centered on an image-space point. */
+export function createCenteredClickBox(
+  point: readonly [number, number],
+  sourceWidth: number,
+  sourceHeight: number,
+  sizePixels = 8
+): NormalizedBox2D | null {
+  if (
+    sourceWidth <= 0 || sourceHeight <= 0 || sizePixels <= 0 ||
+    !Number.isFinite(point[0]) || !Number.isFinite(point[1])
+  ) return null;
+
+  const boxWidth = Math.min(sizePixels, sourceWidth);
+  const boxHeight = Math.min(sizePixels, sourceHeight);
+  const centerX = (Math.max(0, Math.min(1000, point[0])) / 1000) * sourceWidth;
+  const centerY = (Math.max(0, Math.min(1000, point[1])) / 1000) * sourceHeight;
+  const left = Math.max(0, Math.min(sourceWidth - boxWidth, centerX - boxWidth / 2));
+  const top = Math.max(0, Math.min(sourceHeight - boxHeight, centerY - boxHeight / 2));
+
+  return originalPixelBoxToNormalized(
+    [top, left, top + boxHeight, left + boxWidth],
+    sourceWidth,
+    sourceHeight
+  );
 }
 
 export function isPointInBox(
@@ -755,7 +778,7 @@ export function resizeBoxFromHandle(
     xmax = Math.max(xmin + minSpanX, clampedX);
   }
 
-  return clampNormalizedBox([ymin, xmin, ymax, xmax], Math.min(minSpanX, minSpanY));
+  return clampNormalizedBox([ymin, xmin, ymax, xmax], 0);
 }
 
 /**

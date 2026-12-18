@@ -427,9 +427,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         get().activeChapterId || undefined
       );
 
-      await savePageDomainState(pageDomainState).catch((err) =>
-        console.error('[WorkbenchStore] Failed to persist initial synthesized domain state to IDB', err)
-      );
+      if (bubblesToSet.length > 0) {
+        await savePageDomainState(pageDomainState).catch((err) =>
+          console.error('[WorkbenchStore] Failed to persist initial synthesized domain state to IDB', err)
+        );
+      }
 
       set((state) => ({
         pageDomainStates: {

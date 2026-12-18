@@ -66,7 +66,10 @@ export class ProcessingExporter {
       data: ChapterZipExporter.base64ToUint8Array(e.dataBase64),
     }));
 
-    const zipBlob = ChapterZipExporter.createZipBlob(decodedEntries);
+    const zipBytes = ChapterZipExporter.createZip(decodedEntries);
+    const zipBuffer = new ArrayBuffer(zipBytes.byteLength);
+    new Uint8Array(zipBuffer).set(zipBytes);
+    const zipBlob = new Blob([zipBuffer], { type: 'application/zip' });
     const link = document.createElement('a');
     link.href = URL.createObjectURL(zipBlob);
     link.download = defaultFilename;

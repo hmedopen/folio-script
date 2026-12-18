@@ -8,7 +8,7 @@
  */
 
 import type { TextRegion, ScanIssueFlag } from '../types/scanning';
-import { normalizedToPixelBox } from './coordinateTransforms';
+import { normalizedBoxToOriginalPixelBox } from './coordinateTransforms';
 
 export interface CropResult {
   base64Data: string;
@@ -36,13 +36,15 @@ export async function cropRegionFromBlob(
     img.onload = () => {
       URL.revokeObjectURL(url);
       try {
-        const [ymin, xmin, ymax, xmax] = normalizedToPixelBox(box_2d, sourceWidth, sourceHeight);
+        const [ymin, xmin, ymax, xmax] = normalizedBoxToOriginalPixelBox(box_2d, sourceWidth, sourceHeight);
 
         // Add padding without exceeding image boundaries
-        const cropX = Math.max(0, xmin - paddingPixels);
-        const cropY = Math.max(0, ymin - paddingPixels);
-        const cropW = Math.min(sourceWidth - cropX, (xmax - xmin) + paddingPixels * 2);
-        const cropH = Math.min(sourceHeight - cropY, (ymax - ymin) + paddingPixels * 2);
+        const cropX = Math.max(0, Math.floor(xmin - paddingPixels));
+        const cropY = Math.max(0, Math.floor(ymin - paddingPixels));
+        const cropRight = Math.min(sourceWidth, Math.ceil(xmax + paddingPixels));
+        const cropBottom = Math.min(sourceHeight, Math.ceil(ymax + paddingPixels));
+        const cropW = cropRight - cropX;
+        const cropH = cropBottom - cropY;
 
         if (cropW <= 0 || cropH <= 0) {
           resolve(null);

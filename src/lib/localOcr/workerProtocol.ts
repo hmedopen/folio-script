@@ -41,6 +41,8 @@ export type WorkerOcrRequest =
 export type SerializableLocalOcrResult = Omit<LocalOcrScanResult, 'toCanonicalPageScanResult'>;
 
 export type WorkerOcrResponse =
+  | { type: 'worker_ready' }
+  | { type: 'job_progress'; jobId: string; stage: string }
   | {
       type: 'job_result';
       jobId: string;

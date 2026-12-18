@@ -7,7 +7,6 @@ import type {
   ProcessingSession,
   ProcessingSourceImage,
   ProcessingOutput,
-  ProcessingOperation,
   MergeOptions,
   CutOptions,
   BoundaryIntegrityStatus,

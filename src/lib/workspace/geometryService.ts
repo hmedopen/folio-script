@@ -274,7 +274,7 @@ export function hitTestWorkspace(
     handleTolerancePx?: number;
   }
 ): HitTestResult {
-  const handleTol = options?.handleTolerancePx || 8;
+  const handleTol = options?.handleTolerancePx ?? 8;
   const selectedId = options?.selectedBubbleId;
 
   // 1. Check selected bubble handles first

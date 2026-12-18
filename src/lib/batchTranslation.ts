@@ -24,6 +24,7 @@ import { createDiagnosticCorrelationId, emitDiagnosticBoundary } from './diagnos
 
 export interface BatchTranslateOptions {
   bubbles: BubbleItem[];
+  image?: Blob | null;
   pageContext?: string;
   apiKey: string;
   selectedModel?: string;
@@ -40,6 +41,18 @@ export interface BatchTranslateOptions {
   rollingContextSnippet?: string;
   correlationId?: string;
   signal?: AbortSignal;
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return blob.arrayBuffer().then((buffer) => {
+    const bytes = new Uint8Array(buffer);
+    let binary = '';
+    const chunkSize = 0x8000;
+    for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+      binary += String.fromCharCode(...bytes.subarray(offset, Math.min(offset + chunkSize, bytes.length)));
+    }
+    return btoa(binary);
+  });
 }
 
 export interface BatchTranslationItemResult {
@@ -60,6 +73,7 @@ export async function batchTranslateBubbles(
 ): Promise<BatchTranslationResult> {
   const {
     bubbles,
+    image,
     pageContext = '',
     apiKey,
     selectedModel = 'gemini-3.8-flash',
@@ -147,12 +161,12 @@ ${trainingContext.systemInstructionDirective}`
   const formattedDialogueList = pendingBubbles
     .map(
       (b) =>
-        `- ID: "${b.id}" | #${String(b.index).padStart(2, '0')} [${b.type}]: "${b.sourceText.trim()}"`
+        `- ID: "${b.id}" | reading order #${String(b.index).padStart(2, '0')} | source language: ${b.sourceLanguage || 'infer from text'} | box_2d [ymin,xmin,ymax,xmax]: [${b.box_2d.join(', ')}] | [${b.type}]: "${b.sourceText.trim()}"`
     )
     .join('\n');
 
-  const userPrompt = `Translate the following dialogue bubbles into dramatic, natural Arabic scanlation format.
-${pageContext ? `Visual Scene Mood: ${pageContext}\n` : ''}
+  const userPrompt = `Translate the following dialogue bubbles into dramatic, natural Arabic scanlation format. Source language is identified per item when known; target language is Arabic.
+${pageContext ? `Visual Scene Mood and Page Context: ${pageContext}\n` : ''}The attached image is the original page. Use it to resolve ambiguous OCR and understand who is speaking and how lines relate. Translate the supplied OCR text; do not invent bubbles or change IDs. Preserve the supplied reading order.
 Lines to translate:
 ${formattedDialogueList}
 
@@ -168,6 +182,16 @@ Return strictly pure JSON with no markdown wrapping:
 
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${selectedModel}:generateContent?key=${apiKey}`;
 
+  const userParts: Array<Record<string, unknown>> = [{ text: userPrompt }];
+  if (image && image.size > 0) {
+    userParts.push({
+      inline_data: {
+        mime_type: image.type || 'image/png',
+        data: await blobToBase64(image),
+      },
+    });
+  }
+
   const payload = {
     system_instruction: {
       parts: [{ text: effectiveSystemInstruction }],
@@ -175,7 +199,7 @@ Return strictly pure JSON with no markdown wrapping:
     contents: [
       {
         role: 'user',
-        parts: [{ text: userPrompt }],
+        parts: userParts,
       },
     ],
     generation_config: {
@@ -185,6 +209,18 @@ Return strictly pure JSON with no markdown wrapping:
   };
 
   try {
+    emitDiagnosticBoundary({
+      subsystem: 'translation',
+      component: 'BatchTranslator',
+      operation: 'translationDispatch',
+      eventType: 'lifecycle',
+      severity: 'info',
+      status: 'running',
+      correlationId,
+      identifiers: { modelId: selectedModel },
+      payload: { requestedCount: pendingBubbles.length, hasImage: Boolean(image && image.size > 0) },
+      explanation: `Dispatching structured translation request for ${pendingBubbles.length} bubble(s).`,
+    });
     const response = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

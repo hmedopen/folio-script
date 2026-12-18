@@ -4,7 +4,6 @@ import {
   computeAdaptiveAxisSlices,
   planAdaptivePageTiles,
   verifyTileCoverage,
-  DETECTOR_TARGET_SIZE,
 } from '../../lib/localOcr/tilePlanner.ts';
 import { computeExactCoverage } from '../../lib/localOcr/exactCoverageVerifier.ts';
 import type { GutterCandidate } from '../../lib/localOcr/gutterDetector.ts';

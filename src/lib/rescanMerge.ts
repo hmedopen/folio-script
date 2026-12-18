@@ -15,7 +15,7 @@ import type { TextRegion, PageScanResult } from '../types/scanning';
 import type { TyperSettings } from '../types/typers';
 import { resolveCanonicalTyper } from '../types/typers';
 import { calculateBoxIoU, calculateCentroidDistance, computeBoxArea } from './coordinateTransforms';
-import { defaultTyperForClass } from './scanAdapter';
+import { defaultTyperForClass, normalizeOcrLineSegments } from './scanAdapter';
 
 /**
  * Calculates normalized string similarity using character-level Levenshtein distance.
@@ -247,6 +247,11 @@ export function mergeScanWithExistingState(options: {
     // Geometry preservation:
     // If user explicitly created or moved this box, keep user's box
     const box_2d = isManuallyEdited ? existing.box_2d : candidate.geometry.box_2d;
+    const candidateLineSegments = normalizeOcrLineSegments(
+      candidate.lineSegments,
+      newScan.sourceDimensions.width,
+      newScan.sourceDimensions.height
+    );
 
     const effectiveIndex = isManuallyEdited
       ? (existing.index || candidate.order?.sequenceIndex || 1)
@@ -260,7 +265,9 @@ export function mergeScanWithExistingState(options: {
       box_2d,
       ocrPolygon: isManuallyEdited ? existing.ocrPolygon : (candidate.geometry.polygon || existing.ocrPolygon),
       ocrAlternatives: candidate.ocrAlternatives || existing.ocrAlternatives,
-      lineSegments: isManuallyEdited ? existing.lineSegments : (candidate.lineSegments || existing.lineSegments),
+      lineSegments: isManuallyEdited
+        ? existing.lineSegments
+        : (candidateLineSegments.length > 0 ? candidateLineSegments : existing.lineSegments),
       interpretation: candidate.interpretation || existing.interpretation,
       type: effectiveType,
       typerPrefix: effectivePrefix,
@@ -342,6 +349,11 @@ export function mergeScanWithExistingState(options: {
         candidate.interpretation?.typerPrefix !== undefined
           ? candidate.interpretation.typerPrefix
           : def.prefix;
+      const candidateLineSegments = normalizeOcrLineSegments(
+        candidate.lineSegments,
+        newScan.sourceDimensions.width,
+        newScan.sourceDimensions.height
+      );
 
       const newBubble: BubbleItem = {
         id: candidate.regionId,
@@ -350,7 +362,7 @@ export function mergeScanWithExistingState(options: {
         box_2d: candidate.geometry.box_2d,
         ocrPolygon: candidate.geometry.polygon,
         ocrAlternatives: candidate.ocrAlternatives,
-        lineSegments: candidate.lineSegments,
+        lineSegments: candidateLineSegments,
         interpretation: candidate.interpretation,
         type: effectiveTyperId,
         typerPrefix: effectiveTyperPrefix,

@@ -127,8 +127,35 @@ export function reconcileDomainStates(
   } = options;
 
   const now = Date.now();
-  const width = existingState.dimensions.width || newState.dimensions.width || 1000;
-  const height = existingState.dimensions.height || newState.dimensions.height || 1000;
+  const newDimensionsValid = newState.dimensions.width > 0 && newState.dimensions.height > 0;
+  const width = newDimensionsValid ? newState.dimensions.width : (existingState.dimensions.width || 1000);
+  const height = newDimensionsValid ? newState.dimensions.height : (existingState.dimensions.height || 1000);
+  const oldWidth = existingState.dimensions.width > 0 ? existingState.dimensions.width : width;
+  const oldHeight = existingState.dimensions.height > 0 ? existingState.dimensions.height : height;
+  const scalePoint = ([x, y]: Point2D): Point2D => [x * width / oldWidth, y * height / oldHeight];
+  const scaledExisting = (state: PageDomainState): PageDomainState => ({
+    ...state,
+    textRegions: Object.fromEntries(Object.entries(state.textRegions).map(([id, region]) => [id, {
+      ...region,
+      geometry: region.geometry?.pixelPolygon ? { ...region.geometry, pixelPolygon: region.geometry.pixelPolygon.map(scalePoint) } : region.geometry,
+    }])),
+    containers: Object.fromEntries(Object.entries(state.containers).map(([id, container]) => [id, {
+      ...container,
+      geometry: {
+        ...container.geometry,
+        bodyContour: container.geometry.bodyContour.map(scalePoint),
+        tails: container.geometry.tails.map((tail) => ({
+          ...tail,
+          attachmentBase: [
+            scalePoint(tail.attachmentBase[0]),
+            scalePoint(tail.attachmentBase[1]),
+          ] as [Point2D, Point2D],
+          tipPoint: scalePoint(tail.tipPoint),
+        })),
+      },
+    }])),
+  });
+  existingState = scaledExisting(existingState);
 
   const report: ReconciliationReport = {
     matchedCount: 0,

@@ -311,6 +311,7 @@ test('Scan Page: successful hybrid keeps reliable local OCR, verifies ambiguous/
 
         return {
           pageContext: 'Two characters sprint through a corridor.',
+          readingOrder: [gateCand.regionId, whaCand.regionId, clangCand.regionId],
           readingConventionCandidate: 'manga_rtl',
           panels: [{ panelId: 'p-1', box_2d: [40, 40, 960, 960] }],
           regionDecisions: [
@@ -376,7 +377,7 @@ test('Scan Page: successful hybrid keeps reliable local OCR, verifies ambiguous/
 // ---------------------------------------------------------------------------
 // 2. Local OCR Failure Reporting and Selective Permitted Fallback
 // ---------------------------------------------------------------------------
-test('Scan Page: reports local OCR failure clearly without silent fallback, or falls back when explicitly permitted', async () => {
+test('Scan Page: Precision reports local OCR failures without Gemini fallback even when enabled', async () => {
   const makeFallbackScan = (pageId: string): PageScanResult => ({
     scanId: 'fallback-1',
     pageId,
@@ -423,7 +424,7 @@ test('Scan Page: reports local OCR failure clearly without silent fallback, or f
     sourceLanguageHint: 'en',
     scanDeps: {
       ...storageA.deps,
-      batchTranslateBubbles: async ({ bubbles }) => ({
+      batchTranslateBubbles: async () => ({
         success: true,
         translationMap: new Map(),
         requestedCount: 0,
@@ -440,15 +441,18 @@ test('Scan Page: reports local OCR failure clearly without silent fallback, or f
       runGeminiFullFallback: async () => makeFallbackScan('page-fb-err'),
     },
   });
+  assert.ok(resA.scanResult);
   assert.equal(resA.ocrSource, 'hybrid');
   assert.equal(resA.scanResult.status, 'failed');
   assert.ok(resA.scanResult.issues.some((issue) => issue.flag === 'STAGE_UNAVAILABLE'));
 
-  // Case A2: Explicit allowGeminiFallback falls back cleanly when requested
+  // Precision Mode stays local even when the legacy multimodal fallback toggle is enabled.
+  let precisionGeminiCalled = false;
   const resFallback = await scanMangaPageHybridWithMeta({
     pageId: 'page-fb-err-optin',
     apiKey: 'AIza-key',
     sourceLanguageHint: 'en',
+    scanProfile: 'precision',
     allowGeminiFallback: true,
     hybridDeps: {
       getPageBlob: async () => createDummyBlob(),
@@ -457,11 +461,15 @@ test('Scan Page: reports local OCR failure clearly without silent fallback, or f
       runLocalOcr: async () => {
         throw new Error('Simulated ORT WASM init failure');
       },
-      runGeminiFullFallback: async () => makeFallbackScan('page-fb-err-optin'),
+      runGeminiFullFallback: async () => {
+        precisionGeminiCalled = true;
+        return makeFallbackScan('page-fb-err-optin');
+      },
     },
   });
-  assert.equal(resFallback.meta.ocrSource, 'gemini_fallback');
-  assert.equal(resFallback.meta.fallbackReason, 'local_ocr_failed');
+  assert.equal(precisionGeminiCalled, false);
+  assert.equal(resFallback.meta.ocrSource, 'hybrid');
+  assert.equal(resFallback.scanResult.status, 'failed');
 
   // Case B: Production build eligibility restriction (`state: 'unsupported'`, `activationPermitted: false`)
   let localOcrCalled = false;
@@ -589,6 +597,7 @@ test('Recovery: preserves local OCR text when Gemini context fails, and preserve
         ], { resolvedRoute: 'ja_zh_ppocrv6_manga', languageHint: 'ja' }),
       runGeminiContextPass: async ({ candidates }) => ({
         pageContext: 'Action panel',
+        readingOrder: candidates.map((candidate) => candidate.regionId),
         panels: [],
         regionDecisions: [
           {
@@ -775,6 +784,7 @@ test('Duplicate prevention: suppresses overlapping local fragments & overlapping
       runLocalOcr: async () => makeLocalOcrResult('page-dup-test', [full]),
       runGeminiContextPass: async ({ candidates }) => ({
         pageContext: 'Scene',
+        readingOrder: candidates.map((candidate) => candidate.regionId),
         panels: [],
         regionDecisions: [
           { regionId: candidates[0].regionId, action: 'keep', primaryClass: 'dialogue', sourceLanguage: 'en' },
@@ -874,6 +884,7 @@ test('Rescan preservation: preserves manual source/translation edits, custom typ
         ]),
       runGeminiContextPass: async ({ candidates }) => ({
         pageContext: 'Rescanned page',
+        readingOrder: candidates.map((candidate) => candidate.regionId),
         panels: [],
         regionDecisions: [
           {
@@ -962,6 +973,7 @@ test('SFX behavior: disabled suppresses new SFX without hiding signs/narration/d
         ]),
       runGeminiContextPass: async ({ candidates }) => ({
         pageContext: 'Gate entrance',
+        readingOrder: candidates.map((candidate) => candidate.regionId),
         panels: [],
         regionDecisions: [
           { regionId: candidates[0].regionId, action: 'keep', primaryClass: 'dialogue', sourceLanguage: 'en' },
@@ -1307,6 +1319,7 @@ test('Regressions: AbortError never falls back to Gemini, TypeR RTL & SFX export
         ),
       runGeminiContextPass: async ({ candidates }) => ({
         pageContext: 'Quiet room',
+        readingOrder: candidates.map((candidate) => candidate.regionId),
         panels: [{ panelId: 'p1', box_2d: [20, 20, 980, 980] }],
         regionDecisions: [
           {
@@ -1341,4 +1354,55 @@ test('Regressions: AbortError never falls back to Gemini, TypeR RTL & SFX export
   // Verify workbenchStore exposes clean action API without crashing in Node
   assert.equal(typeof useWorkbenchStore.getState().startBatchScan, 'function');
   assert.equal(typeof useWorkbenchStore.getState().scanSinglePage, 'function');
+});
+
+test('Precision translation runs when multimodal OCR fallback is disabled and receives original page image', async () => {
+  const storage = createMemoryStorage();
+  const sourceImage = createDummyBlob('precision-source-image');
+  let captured: { image?: Blob | null; bubbles?: BubbleItem[] } = {};
+
+  const result = await scanPageWithGemini({
+    pageId: 'precision-translation-handoff',
+    apiKey: 'test-key',
+    selectedModel: 'gemini-3.8-flash',
+    eloquenceLevel: 2,
+    includeSFX: true,
+    sourceLanguageHint: 'en',
+    scanProfile: 'precision',
+    allowGeminiFallback: false,
+    scanDeps: {
+      ...storage.deps,
+      getPageBlob: async () => sourceImage,
+      batchTranslateBubbles: async ({ image, bubbles }) => {
+        captured = { image, bubbles };
+        return {
+          success: true,
+          translationMap: new Map([[bubbles[0].id, { rawText: 'ترجمة', humanizedText: 'ترجمة' }]]),
+          requestedCount: 1,
+          translatedCount: 1,
+        };
+      },
+    },
+    hybridDeps: {
+      getPageBlob: async () => sourceImage,
+      extractImageDimensions: async () => ({ width: 1200, height: 1800 }),
+      getModelProvider: () => makeFakeModelProvider(),
+      runLocalOcr: async () => makeLocalOcrResult('precision-translation-handoff', [
+        makeTextRegion({
+          regionId: 'stable-region-1',
+          rawOCR: 'Wait for me!',
+          geometry: { coordinateSpace: 'normalized_1000', box_2d: [100.25, 200.5, 320.75, 510.25] },
+          associations: { bubbleId: 'stable-bubble-1' },
+        }),
+      ]),
+    },
+  });
+
+  assert.equal(result.translationSuccess, true);
+  assert.equal(captured.image, sourceImage);
+  assert.ok(captured.bubbles?.[0].id.endsWith('__stable-region-1'));
+  assert.deepEqual(captured.bubbles?.[0].box_2d, [100.25, 200.5, 320.75, 510.25]);
+  assert.equal(result.bubbles[0].translatedText, 'ترجمة');
+  assert.equal(result.bubbles[0].id, captured.bubbles?.[0].id);
+  assert.deepEqual(result.bubbles[0].box_2d, [100.25, 200.5, 320.75, 510.25]);
 });

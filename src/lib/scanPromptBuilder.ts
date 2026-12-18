@@ -38,7 +38,8 @@ RESPONSIBILITIES:
 
 2. TEXT-BEARING REGION DETECTION:
    - Detect all dialogue balloons, thought bubbles, narration boxes, captions, signs, vocalizations, and in-art text.
-   - Bounding boxes [ymin, xmin, ymax, xmax] must tightly enclose the text-bearing boundary (0-1000 integer scale).
+   - Bounding boxes [ymin, xmin, ymax, xmax] must tightly enclose the text-bearing boundary in normalized 0-1000 coordinates. Normalize Y against the full image height and X against the full image width independently.
+   - Preserve fractional coordinates with at least 3 decimal places. Do not round coordinates to integers or expand small boxes to a minimum size.
    ${
      includeSFX
        ? '- Detect environmental and combat sound effects (SFX) rendered in the artwork.'
@@ -148,7 +149,7 @@ AUTHORITY BOUNDARIES:
 
 RESPONSIBILITIES:
 1. PAGE & PANEL STRUCTURE:
-   - Identify comic panels with normalized boxes [ymin, xmin, ymax, xmax] (0-1000 integer scale).
+   - Identify comic panels with normalized boxes [ymin, xmin, ymax, xmax] (0-1000 scale); preserve fractional precision and normalize X/Y against their respective full-image dimensions.
    - Identify reading convention (${readingConvention === 'auto' ? 'Manga Right-to-Left, Webtoon Top-to-Bottom, or Western Left-to-Right' : readingConvention}).
    - Summarize the visual scene ('pageContext') and extract visible characters, glossary terms, and speaker-addressee relationships.
 

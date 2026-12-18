@@ -146,6 +146,7 @@ test('CoordinatePipeline: quantifies drift between float normalization and integ
   const spanError = Math.abs((restoredIntYmax - restoredIntYmin) - (ymax - ymin));
 
   assert.ok(errorYmin > 0.5, `Integer rounding should exhibit observable error (> 0.5px), got ${errorYmin}`);
+  assert.ok(errorYmax > 0.5, `Integer rounding should exhibit observable error (> 0.5px), got ${errorYmax}`);
   assert.ok(spanError > 1.0, `Integer rounding span error should be observable, got ${spanError}`);
 });
 

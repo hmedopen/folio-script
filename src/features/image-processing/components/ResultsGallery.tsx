@@ -3,7 +3,7 @@
  * Results Gallery Component with Click-to-Inspect and Hold-to-Reconcile Gestures
  */
 
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useMemo } from 'react';
 import type { ProcessingOutput, BoundaryIntegrityStatus, ProcessingSourceImage } from '../core/types';
 import { FullscreenInspector } from './FullscreenInspector';
 import { SourceReconciliationModal } from './SourceReconciliationModal';
@@ -17,7 +17,6 @@ import {
   AlertTriangle,
   CheckCircle2,
   RotateCcw,
-  Sliders,
   Scissors,
   Loader2,
 } from 'lucide-react';
@@ -159,7 +158,6 @@ export const ResultsGallery: React.FC<ResultsGalleryProps> = ({
       <div className="flex-1 overflow-y-auto p-6 custom-scrollbar bg-[#07070a]">
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 pb-6">
           {outputs.map((out, idx) => {
-            const hasContribs = out.contributingSources.length > 0;
             return (
               <div
                 key={out.id}

@@ -4,11 +4,7 @@
  */
 
 import React, { useState, useMemo, useEffect } from 'react';
-import type {
-  ProcessingSourceImage,
-  ProcessingOutput,
-  BoundaryIntegrityStatus,
-} from '../core/types';
+import type { BoundaryIntegrityStatus } from '../core/types';
 import { processingManager } from '../engine/processingManager';
 import {
   X,
@@ -19,12 +15,9 @@ import {
   Undo2,
   RefreshCw,
   Plus,
-  Minus,
   ArrowRight,
   ArrowLeft,
   Layers,
-  Sparkles,
-  Eye,
 } from 'lucide-react';
 
 interface SourceReconciliationModalProps {
@@ -448,8 +441,6 @@ export const SourceReconciliationModal: React.FC<SourceReconciliationModalProps>
                   const assignedOutputs = sourceAllocationMap.get(src.id) || [];
                   const isAssignedElsewhere =
                     !isContributing && assignedOutputs.length > 0;
-                  const isUnassigned = assignedOutputs.length === 0;
-
                   return (
                     <div
                       key={src.id}

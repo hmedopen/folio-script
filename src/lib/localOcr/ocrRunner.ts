@@ -1095,8 +1095,7 @@ export async function recognizeTextCandidateFromOriginal(options: {
     const normalizedBox = originalPixelsToNormalized1000(
       pixelBox,
       pageRgba.width,
-      pageRgba.height,
-      1
+      pageRgba.height
     );
     const lineW = Math.max(1, pixelBox[3] - pixelBox[1]);
     const lineH = Math.max(1, pixelBox[2] - pixelBox[0]);

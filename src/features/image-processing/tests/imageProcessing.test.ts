@@ -22,7 +22,6 @@ import {
 import {
   calculateAutomaticCutSegments,
   renderSingleCutOutput,
-  executeCutJob,
 } from '../engine/cutEngine';
 import {
   checkBoundaryIntegrity,
@@ -33,10 +32,6 @@ import {
 } from '../core/allocationModel';
 import {
   createMinimalPngBuffer,
-  parseImageHeaderDimensions,
-  decodeImage,
-  mergeImagesVertically,
-  cutImageSubRegion,
 } from '../engine/imageUtils';
 import { ProcessingManager } from '../engine/processingManager';
 import type { ProcessingSourceImage, ProcessingOutput } from '../core/types';

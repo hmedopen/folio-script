@@ -3,6 +3,7 @@ import type { AssociatedTextCandidate, RawOcrLineDetection } from '../../types/l
 import {
   computeConvexHull,
   originalPixelsToNormalized1000,
+  pixelPolygonToNormalized1000,
   pixelPolygonToPixelBox,
 } from './coordinateMapping.ts';
 import { detectScriptSignal } from './languageRouter.ts';
@@ -348,10 +349,7 @@ export function groupLinesToTextRegions(
     const orderedLines = orderOcrLines(mainLines, isVertical);
 
     const lineSegments: OcrLineSegment[] = orderedLines.map((line) => {
-      const normPolygon: Array<[number, number]> = line.pixelPolygon.map(([px, py]) => [
-        Math.max(0, Math.min(1000, Math.round((px / Math.max(1, sourceWidth)) * 1000))),
-        Math.max(0, Math.min(1000, Math.round((py / Math.max(1, sourceHeight)) * 1000))),
-      ]);
+      const normPolygon = pixelPolygonToNormalized1000(line.pixelPolygon, sourceWidth, sourceHeight);
 
       const seg: OcrLineSegment = {
         lineId: line.lineId,
@@ -373,10 +371,7 @@ export function groupLinesToTextRegions(
     for (const rAnno of rubyAnnotations) {
       const rLine = rawLines.find((l) => l.lineId === rAnno.rubyLineObservationId);
       if (rLine) {
-        const normPolygon: Array<[number, number]> = rLine.pixelPolygon.map(([px, py]) => [
-          Math.max(0, Math.min(1000, Math.round((px / Math.max(1, sourceWidth)) * 1000))),
-          Math.max(0, Math.min(1000, Math.round((py / Math.max(1, sourceHeight)) * 1000))),
-        ]);
+        const normPolygon = pixelPolygonToNormalized1000(rLine.pixelPolygon, sourceWidth, sourceHeight);
         const seg: any = {
           lineId: rLine.lineId,
           geometry: {
@@ -409,7 +404,7 @@ export function groupLinesToTextRegions(
     if (orderedLines.length > 0) {
       const allVertices = orderedLines.flatMap((l) => l.pixelPolygon);
       finalPixelBox = pixelPolygonToPixelBox(allVertices, sourceWidth, sourceHeight);
-      combinedNormBox = originalPixelsToNormalized1000(finalPixelBox, sourceWidth, sourceHeight, 1);
+      combinedNormBox = originalPixelsToNormalized1000(finalPixelBox, sourceWidth, sourceHeight);
       if (allVertices.length >= 3) {
         finalPixelPolygon = computeConvexHull(allVertices);
       }
@@ -425,7 +420,7 @@ export function groupLinesToTextRegions(
         if (c.pixelBox[3] > maxX) maxX = c.pixelBox[3];
       }
       finalPixelBox = [minY, minX, maxY, maxX];
-      combinedNormBox = originalPixelsToNormalized1000(finalPixelBox, sourceWidth, sourceHeight, 1);
+      combinedNormBox = originalPixelsToNormalized1000(finalPixelBox, sourceWidth, sourceHeight);
     }
 
     // Derive tight aggregate polygon from line polygons via convex hull

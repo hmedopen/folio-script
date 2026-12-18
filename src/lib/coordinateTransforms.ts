@@ -100,6 +100,110 @@ export function clampBox(
 }
 
 /**
+ * Validates an OCR/model box in normalized 0-1000 coordinates without rounding,
+ * reordering, clamping, or imposing an interaction minimum size.
+ */
+export function validateNormalizedBox(
+  box: unknown,
+  maxCoord = 1000
+): [number, number, number, number] | null {
+  if (!Array.isArray(box) || box.length !== 4) return null;
+  if (box.some((value) => typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > maxCoord)) return null;
+  const values = box as number[];
+  const [ymin, xmin, ymax, xmax] = values;
+  if (ymin >= ymax || xmin >= xmax) return null;
+  return [ymin, xmin, ymax, xmax];
+}
+
+/**
+ * Validates authoritative original-image pixel geometry. Fractional coordinates and
+ * legitimate small boxes are preserved; only non-finite, inverted, degenerate, or
+ * out-of-image boxes are rejected.
+ */
+export function validatePixelBox(
+  box: unknown,
+  sourceWidth: number,
+  sourceHeight: number
+): [number, number, number, number] | null {
+  if (sourceWidth <= 0 || sourceHeight <= 0 || !Array.isArray(box) || box.length !== 4) return null;
+  if (box.some((value) => typeof value !== 'number' || !Number.isFinite(value))) return null;
+  const values = box as number[];
+  const [ymin, xmin, ymax, xmax] = values;
+  if (
+    ymin < 0 || xmin < 0 || ymax > sourceHeight || xmax > sourceWidth ||
+    ymin >= ymax || xmin >= xmax
+  ) return null;
+  return [ymin, xmin, ymax, xmax];
+}
+
+export function validatePixelPolygon(
+  polygon: unknown,
+  sourceWidth: number,
+  sourceHeight: number
+): Array<[number, number]> | null {
+  if (sourceWidth <= 0 || sourceHeight <= 0 || !Array.isArray(polygon) || polygon.length < 3) return null;
+  const points: Array<[number, number]> = [];
+  for (const point of polygon) {
+    if (!Array.isArray(point) || point.length !== 2) return null;
+    if (point.some((value) => typeof value !== 'number')) return null;
+    const [x, y] = point as number[];
+    if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x > sourceWidth || y < 0 || y > sourceHeight) return null;
+    points.push([x, y]);
+  }
+  return points;
+}
+
+export function pixelPolygonBounds(polygon: Array<[number, number]>): [number, number, number, number] {
+  const xs = polygon.map(([x]) => x);
+  const ys = polygon.map(([, y]) => y);
+  return [Math.min(...ys), Math.min(...xs), Math.max(...ys), Math.max(...xs)];
+}
+
+/** Derives precise normalized geometry from authoritative original-image pixels. */
+export function originalPixelBoxToNormalized1000(
+  pixelBox: [number, number, number, number],
+  sourceWidth: number,
+  sourceHeight: number
+): [number, number, number, number] {
+  if (sourceWidth <= 0 || sourceHeight <= 0) return [0, 0, 0, 0];
+  const [ymin, xmin, ymax, xmax] = pixelBox;
+  return [
+    (ymin / sourceHeight) * 1000,
+    (xmin / sourceWidth) * 1000,
+    (ymax / sourceHeight) * 1000,
+    (xmax / sourceWidth) * 1000,
+  ];
+}
+
+/** Exact inverse of originalPixelBoxToNormalized1000 without rounding or clamping. */
+export function normalizedBoxToOriginalPixelBox(
+  box: [number, number, number, number],
+  sourceWidth: number,
+  sourceHeight: number
+): [number, number, number, number] {
+  const [ymin, xmin, ymax, xmax] = box;
+  return [
+    (ymin / 1000) * sourceHeight,
+    (xmin / 1000) * sourceWidth,
+    (ymax / 1000) * sourceHeight,
+    (xmax / 1000) * sourceWidth,
+  ];
+}
+
+/** Normalizes original-image polygon vertices [x, y] with independent axis scales. */
+export function originalPixelPolygonToNormalized1000(
+  polygon: Array<[number, number]>,
+  sourceWidth: number,
+  sourceHeight: number
+): Array<[number, number]> {
+  if (sourceWidth <= 0 || sourceHeight <= 0) return [...polygon];
+  return polygon.map(([x, y]) => [
+    (x / sourceWidth) * 1000,
+    (y / sourceHeight) * 1000,
+  ]);
+}
+
+/**
  * Converts a normalized 0-1000 bounding box to original image pixel coordinates.
  */
 export function normalizedToPixelBox(

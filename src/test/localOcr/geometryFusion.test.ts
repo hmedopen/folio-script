@@ -28,7 +28,7 @@ function makeDet(
     classLabel: cls,
     classId: cls === 'bubble' ? 0 : cls === 'text_bubble' ? 1 : 2,
     pixelBox,
-    normalizedBox: originalPixelsToNormalized1000(pixelBox, w, h, 1),
+    normalizedBox: originalPixelsToNormalized1000(pixelBox, w, h),
     rawScore,
     tileId,
     touchesTileInnerLeft: Boolean(edges.left),

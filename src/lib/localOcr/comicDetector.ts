@@ -131,8 +131,7 @@ export function parseComicDetectorTileOutputs(options: {
     const normalizedBox = originalPixelsToNormalized1000(
       pixelBox,
       sourceWidth,
-      sourceHeight,
-      1
+      sourceHeight
     );
 
     detections.push({

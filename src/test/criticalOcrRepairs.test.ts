@@ -15,13 +15,12 @@ import {
 } from '../features/manual-selection/ocr/manualOcrWorker.ts';
 import {
   ManualOcrService,
-  checkManualOcrModelReadiness,
 } from '../features/manual-selection/ocr/manualOcrService.ts';
 import { ScanQueueManager } from '../lib/scanQueue.ts';
-import { scanPageWithGemini } from '../lib/geminiScan.ts';
-import { scanMangaPageHybridWithMeta } from '../lib/hybridScan.ts';
+import { createTransformRecord } from '../lib/coordinateTransforms.ts';
 import type { LocalModelAssetProvider } from '../lib/localOcr/modelClient.ts';
 import type { BubbleItem } from '../types/workbench.ts';
+import type { PageScanResult } from '../types/scanning.ts';
 import type { RgbaImageBuffer } from '../lib/localOcr/comicDetector.ts';
 
 const require = createRequire(import.meta.url);
@@ -106,7 +105,7 @@ function decodePngRgba(buf: Buffer): RgbaImageBuffer {
 // ACCEPTANCE TEST A: MANUAL SELECTION
 // ============================================================================
 
-test('Acceptance Test A: Manual Selection 3 regions extract with local OCR, 0 Gemini, 0 translation, clean cancel/error handling', async (t) => {
+test('Acceptance Test A: Manual Selection 3 regions extract with local OCR, 0 Gemini, 0 translation, clean cancel/error handling', async () => {
   // 1. Prepare 3 manual selection regions (box, bubble, lasso)
   const regions: BubbleItem[] = [
     {
@@ -361,6 +360,32 @@ test('Acceptance Test B: Scan All completes with Gemini fallback disabled, zero 
   ];
 
   const savedBubbles: Record<string, BubbleItem[]> = {};
+  const makeScanResult = (pageId: string, status: PageScanResult['status'], reason?: string): PageScanResult => ({
+    scanId: `scan-${pageId}`,
+    pageId,
+    sourceImageId: pageId,
+    sourceDimensions: { width: 1000, height: 1400 },
+    readingConvention: 'ltr',
+    status,
+    panels: [],
+    bubbleRegions: [],
+    regions: [],
+    issues: reason ? [{
+      issueId: `issue-${pageId}`,
+      flag: 'STAGE_UNAVAILABLE',
+      severity: 'blocker',
+      affectedRegionIds: [],
+      reason,
+      retryable: false,
+    }] : [],
+    transformLedger: createTransformRecord({ sourceImageId: pageId, sourceWidth: 1000, sourceHeight: 1400 }),
+    visualContext: '',
+    detectedGlossaryTerms: [],
+    detectedCharacters: [],
+    detectedRelationships: [],
+    createdAt: Date.now(),
+    version: 1,
+  });
 
   const queue = new ScanQueueManager({
     interRequestDelayMs: 0,
@@ -371,123 +396,54 @@ test('Acceptance Test B: Scan All completes with Gemini fallback disabled, zero 
       if (opts.pageId === 'page-batch-2') {
         // Page 2 encounters a local OCR failure
         localOcrCalls++;
+        const reason = 'Local OCR model crashed on page 2';
         return {
-          scanResult: {
-            scanId: 'scan-err',
-            pageId: opts.pageId,
-            sourceImageId: opts.pageId,
-            sourceDimensions: { width: 0, height: 0 },
-            readingConvention: 'ltr',
-            status: 'failed',
-            panels: [],
-            bubbleRegions: [],
-            regions: [],
-            issues: [
-              {
-                issueId: 'err-p2',
-                flag: 'STAGE_UNAVAILABLE',
-                severity: 'error',
-                affectedRegionIds: [],
-                reason: 'Local OCR model crashed on page 2',
-                retryable: false,
-              },
-            ],
-            transformLedger: { sourceImageId: opts.pageId, sourceWidth: 0, sourceHeight: 0, operations: [] },
-            visualContext: '',
-            detectedGlossaryTerms: [],
-            detectedCharacters: [],
-            detectedRelationships: [],
-            createdAt: Date.now(),
-            version: 1,
-          },
+          scanResult: makeScanResult(opts.pageId, 'failed', reason),
           bubbles: [],
-          rawTextExtract: '',
-          visualContext: '',
-          warnings: ['Local OCR model crashed on page 2'],
-          meta: {
-            ocrSource: 'hybrid',
-            resolvedRoute: null,
-            effectiveLanguage: null,
-            fallbackReason: 'local_ocr_worker_error',
-            warnings: ['Local OCR model crashed on page 2'],
-            localCandidateCount: 0,
-            keptCandidateCount: 0,
-            verifiedCandidateCount: 0,
-            addedRegionCount: 0,
-            droppedCandidateCount: 0,
-            geminiContextFailed: false,
-            cropRetryCount: 0,
-          },
+          pageContext: '',
+          detectedGlossaryTerms: [],
+          ocrSource: 'hybrid',
+          warnings: [reason],
         };
       }
 
       // Pages 1 and 3 succeed via Local OCR
       localOcrCalls++;
-      return {
-        scanResult: {
-          scanId: `scan-${opts.pageId}`,
-          pageId: opts.pageId,
-          sourceImageId: opts.pageId,
-          sourceDimensions: { width: 1000, height: 1400 },
-          readingConvention: 'ltr',
-          status: 'complete',
-          panels: [],
-          bubbleRegions: [],
-          regions: [
-            {
-              regionId: `${opts.pageId}-r1`,
-              orderIndex: 1,
-              geometry: { box_2d: [100, 100, 300, 400] },
-              classification: { primaryClass: 'dialogue', confidence: 0.9 },
-              rawOCR: `Recognized text on ${opts.pageId}`,
-              dialogueText: `Recognized text on ${opts.pageId}`,
-              confidence: { ocr: 0.92, classification: 0.9 },
-            },
-          ],
-          issues: [],
-          transformLedger: { sourceImageId: opts.pageId, sourceWidth: 1000, sourceHeight: 1400, operations: [] },
-          visualContext: '',
-          detectedGlossaryTerms: [],
-          detectedCharacters: [],
-          detectedRelationships: [],
-          createdAt: Date.now(),
-          version: 1,
-        },
-        bubbles: [
+      const text = `Recognized text on ${opts.pageId}`;
+      const bubbles: BubbleItem[] = [
           {
             id: `${opts.pageId}-b1`,
             pageId: opts.pageId,
             index: 1,
             box_2d: [100, 100, 300, 400],
-            sourceText: `Recognized text on ${opts.pageId}`,
+            sourceText: text,
+            originalSourceText: text,
             translatedText: '',
+            rawTranslatedText: '',
+            reviewFlags: [],
             type: 'speech_bubbles',
             typerPrefix: '"":',
             updatedAt: Date.now(),
           },
-        ],
-        rawTextExtract: `Recognized text on ${opts.pageId}`,
-        visualContext: '',
-        meta: {
-          ocrSource: 'local',
-          resolvedRoute: 'en_ppocrv6_small',
-          effectiveLanguage: 'en',
-          warnings: [],
-          localCandidateCount: 1,
-          keptCandidateCount: 1,
-          verifiedCandidateCount: 1,
-          addedRegionCount: 1,
-          droppedCandidateCount: 0,
-          geminiContextFailed: false,
-          cropRetryCount: 0,
-        },
+        ];
+      return {
+        scanResult: makeScanResult(opts.pageId, 'complete'),
+        bubbles,
+        pageContext: '',
+        detectedGlossaryTerms: [],
+        ocrSource: 'hybrid',
       };
     },
     savePageBubbles: async (pageId, bubbles) => {
       savedBubbles[pageId] = bubbles;
     },
     getPageBubbles: async (pageId) => savedBubbles[pageId] || [],
-    getRollingContextForPage: async () => undefined,
+    getRollingContextForPage: async () => ({
+      summary: '',
+      activeCharactersPrompt: '',
+      terminologyPrompt: '',
+      relationshipPrompt: '',
+    }),
   });
 
   const progressHistory: Array<{ isScanning: boolean; completedCount: number; totalCount: number }> = [];
@@ -505,6 +461,9 @@ test('Acceptance Test B: Scan All completes with Gemini fallback disabled, zero 
       pageIndex: p.pageIndex,
       options: {
         apiKey: 'configured-gemini-key', // Even with an API key, fallback is disabled
+        selectedModel: 'gemini-3.8-flash',
+        eloquenceLevel: 2,
+        includeSFX: true,
         allowGeminiFallback: false,
         sourceLanguageHint: 'en',
       },

@@ -52,8 +52,10 @@ import { mergeScanWithExistingState } from './rescanMerge';
 import { batchTranslateBubbles } from './batchTranslation';
 import { isMeaningfulLinguisticContent, normalizeExtractedDialogue } from './mangaScanner';
 import { createDiagnosticCorrelationId, emitDiagnosticBoundary } from './diagnosticTap';
+import { createTransformRecord } from './coordinateTransforms';
 
 export interface ScanPageDeps {
+  getPageBlob?: typeof getPageBlob;
   getPageBubbles?: typeof getPageBubbles;
   getPageScan?: typeof getPageScan;
   savePageBubbles?: typeof savePageBubbles;
@@ -263,6 +265,7 @@ export async function scanPageWithGemini(options: ScanPageOptions): Promise<Scan
   });
 
   const loadBubbles = scanDeps?.getPageBubbles ?? getPageBubbles;
+  const loadPageBlob = scanDeps?.getPageBlob ?? hybridDeps?.getPageBlob ?? getPageBlob;
   const persistBubbles = scanDeps?.savePageBubbles ?? savePageBubbles;
   const persistScan = scanDeps?.savePageScan ?? savePageScan;
   const fetchDomainState = scanDeps?.getPageDomainState ?? getPageDomainState;
@@ -360,18 +363,36 @@ export async function scanPageWithGemini(options: ScanPageOptions): Promise<Scan
     return false;
   });
 
-  if (options.allowGeminiFallback === false) {
-    translationSuccess = true;
-  } else if (hasPendingTranslatable) {
+  if (hasPendingTranslatable) {
     if (!apiKey || apiKey.trim().length === 0) {
       translationSuccess = false;
       translationFailureReason =
         'Gemini API key is missing for translation; extracted source text was preserved.';
     } else {
       try {
+        const sourceImage = await loadPageBlob(pageId);
+        emitDiagnosticBoundary({
+          subsystem: 'translation',
+          component: 'GeminiScanOrchestrator',
+          operation: 'translationPayload',
+          eventType: 'decision',
+          severity: 'info',
+          status: 'running',
+          correlationId,
+          identifiers: { pageId, pageIndex },
+          payload: {
+            ocrSource: hybridOutcome.meta.ocrSource,
+            extractedTextCount: scanResult.regions.length,
+            validRegionCount: mergeResult.mergedBubbles.length,
+            translationCandidateCount: mergeResult.mergedBubbles.filter((b) => b.sourceText?.trim() && !b.translatedText?.trim()).length,
+            hasSourceImage: Boolean(sourceImage),
+          },
+          explanation: `Built structured OCR translation context for page ${pageIndex}.`,
+        });
         const translationBatchResult = await translateBatch({
           bubbles: mergeResult.mergedBubbles,
           pageContext: scanResult.visualContext || '',
+          image: sourceImage,
           apiKey,
           selectedModel: selectedModel ? String(selectedModel) : 'gemini-3.8-flash',
           eloquenceLevel,
@@ -390,6 +411,26 @@ export async function scanPageWithGemini(options: ScanPageOptions): Promise<Scan
         });
 
         translationMap = translationBatchResult.translationMap;
+        emitDiagnosticBoundary({
+          subsystem: 'translation',
+          component: 'GeminiScanOrchestrator',
+          operation: 'translationHandoff',
+          eventType: 'decision',
+          severity: translationBatchResult.success ? 'healthy' : 'warning',
+          status: translationBatchResult.success ? 'succeeded' : 'degraded',
+          correlationId,
+          identifiers: { pageId, pageIndex },
+          payload: {
+            ocrSource: hybridOutcome.meta.ocrSource,
+            extractedTextCount: scanResult.regions.length,
+            validRegionCount: mergeResult.mergedBubbles.length,
+            translationCandidateCount: translationBatchResult.requestedCount,
+            mappedTranslationCount: translationMap.size,
+            unmappedTranslationCount: Math.max(0, translationBatchResult.requestedCount - translationMap.size),
+            hasSourceImage: Boolean(sourceImage),
+          },
+          explanation: `Translation handoff mapped ${translationMap.size}/${translationBatchResult.requestedCount} candidate(s) for page ${pageIndex}.`,
+        });
         if (!translationBatchResult.success) {
           translationSuccess = false;
           translationFailureReason =
@@ -486,15 +527,15 @@ export async function scanPageWithGemini(options: ScanPageOptions): Promise<Scan
           stage: 'detector',
           status: detectorStatus,
           provider: detectorProvider,
-          modelId: hybridOutcome.localResult?.modelsUsed?.detectorModel?.modelId || null,
-          revision: hybridOutcome.localResult?.modelsUsed?.detectorModel?.revision || null,
+          modelId: hybridOutcome.localResult?.modelsUsed?.detectorModelId || null,
+          revision: hybridOutcome.localResult?.modelsUsed?.detectorRevision || null,
         },
         ocr: {
           stage: 'ocr',
           status: finalScanRecord.regions.length > 0 ? 'executed' : 'failed',
           provider: hybridOutcome.localResult ? 'wasm' : 'remote_http',
-          modelId: hybridOutcome.localResult?.modelsUsed?.recModel?.modelId || String(selectedModel),
-          revision: hybridOutcome.localResult?.modelsUsed?.recModel?.revision || null,
+          modelId: hybridOutcome.localResult?.modelsUsed?.ocrModelId || String(selectedModel),
+          revision: hybridOutcome.localResult?.modelsUsed?.ocrRevision || null,
         },
       };
 
@@ -567,7 +608,7 @@ export async function scanPageWithGemini(options: ScanPageOptions): Promise<Scan
         status: terminalStatus,
         startedAt: runningScanRecord.startedAt,
         completedAt: Date.now(),
-        errorMessage: translationFailureReason || finalScanRecord.issues.find((i) => i.severity === 'error')?.reason,
+        errorMessage: translationFailureReason || finalScanRecord.issues.find((i) => i.severity === 'blocker')?.reason,
       };
 
       await persistDomainState(domainToPersist);
@@ -948,7 +989,7 @@ export interface InterpretPageVisualResult {
   bubbles: BubbleItem[];
   scanResult?: PageScanResult;
   interpretations: GeminiInterpretationRecord[];
-  readingOrderSource: 'gemini_visual' | 'geometric_fallback';
+  readingOrderSource: NonNullable<PageScanResult['readingOrderSource']>;
   error?: string;
 }
 
@@ -1259,7 +1300,7 @@ export async function interpretPageVisualContext(
       panels: [],
       bubbleRegions: [],
       issues: [],
-      transformLedger: { sourceImageId: pageId, sourceWidth: 0, sourceHeight: 0, steps: [] },
+      transformLedger: createTransformRecord({ sourceImageId: pageId, sourceWidth: 0, sourceHeight: 0 }),
       visualContext: '',
       detectedGlossaryTerms: [],
       detectedCharacters: [],
